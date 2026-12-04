@@ -4,7 +4,7 @@ A browser-based grand strategy war simulation played on a real-world map. Choose
 
 ## Status
 
-**Active development.** This is a dev build, so expect bugs, balance issues, rough UI, and incomplete systems.
+**Version 1.0.** The AI-only war observatory: a Rust/WebAssembly simulation, world reactions and peace conferences, war replays and a campaign chronicle. Balance is still being tuned, so expect rough edges.
 
 ## Running
 
@@ -32,6 +32,12 @@ The scenario menu exposes two scenarios:
 
 - **PLAY** opens the scenario picker and starts the conflict setup. The Basic panel covers AI posture and war rules, with + Side and FFA above the side cards. Optional manpower totals, date, and capture rules remain under Advanced. The simulation uses ground formations, naval planning, and optional missiles.
 - **War Overview** shows manpower, casualties, and the percentage of original territory retained for each side and its countries. Country manpower shows deployed personnel; side manpower includes pooled reserves. Country rows are indented beneath their side totals.
+- **World tension** (the brass globe beside the date) rises with conquests, fallen capitals and big encirclements. Past 40% a neutral great power sends lend-lease to the losing side, past 55% the aggressor's neighbours sign defensive pacts, and past 72% one of them may declare war and join in. **Settings → Gameplay → Disable World Reactions** turns the reactions off.
+- **Front-page news:** fallen capitals, capitulations, interventions and peace treaties appear as painted front pages; smaller events arrive as telegraph wires. **Pause on Major Headlines** pauses the war on each front page.
+- **Peace conferences** end wars with annexations of small nations, puppet states, capped border cessions, recovered lands, liberated buffer states and demilitarized zones (pale hatching on the map) instead of one winner taking everything. A DMZ ends when its parties fight again.
+- **Replay war:** every war is recorded. After it ends, **Replay war** (top bar) plays it back on the map with speed controls, a scrubber, a ticking calendar, territory and casualty graphs, and **Export video** (WebM).
+- **Campaign Chronicle** (*Command → Chronicle*) keeps every finished war of the scenario with its treaty, losses, headlines and biggest encirclement, plus a chart of the great powers' share of the world's land.
+- **Flashpoints:** four ready-made wars in the scenario picker (Eastern Front 2026, Indo-Pacific 2026, Korean Peninsula 2026, Bloc War 2026). Pick one, then press **Start War**.
 - **EDITOR** redraws borders, creates countries, manages cities, and saves or loads scenarios.
 - **SETTINGS** groups preferences into Gameplay, Display, Audio, Interface, and Advanced. Benchmark and performance tuning live under Advanced.
 - Country cards keep identity and manpower visible, with buffs, allies, role, and doctrine under **Configure**.
@@ -45,7 +51,7 @@ The scenario menu exposes two scenarios:
 
 The default **Atlas (Menu Style)** view uses a blue ocean, restrained country colors, geographic coastlines, coastal shading, fine territory contours, and smaller labels. Capitals remain visible at world scale; other cities appear as you zoom in, with active theater cities retained. Country and city labels avoid overlapping their peers.
 
-Atlas is the only visual style. Custom terrain, resized worlds, and editing use contours from the live grid so painted land is preserved. Ownership, occupation, and hit testing continue to use the simulation grid. The native camera handles dragging and zoom; PixiJS retains GPU country meshes and unit sprites, with cached Canvas overlays and a complete Canvas fallback for capture, flag view, and devices without WebGL.
+Atlas is the only visual style. Custom terrain, resized worlds, and editing use contours from the live grid so painted land is preserved. Ownership, occupation, and hit testing continue to use the simulation grid. The native camera handles dragging and zoom; the WebGL2 map renderer draws countries, borders and units, with cached Canvas overlays for labels and flags.
 
 Coastlines follow the selected 110m, 50m or 10m geography resolution. The small 110m asset is included in the offline shell; higher-resolution coastlines download on demand and enter the runtime cache. If geography cannot load, Atlas uses its grid coastline fallback.
 
@@ -66,83 +72,29 @@ Speeds are target multipliers: large wars may reach the CPU's simulation limit b
 
 ## Development Notes
 
-Atlas coast assets contain compressed packed coordinates derived from the bundled Natural Earth data, without feature properties. Regenerate an asset with `node scripts/prepare-atlas-coast.mjs 110m` (or `50m` / `10m`), then rebuild the static site.
-
-Camera movement transforms buffered canvas layers during gestures and repaints near the buffer edge or when movement ends. Zoom detail levels retain their country geometry. Captures and recordings use a viewport-sized canvas.
-
-`src/camera-input.ts` owns pointer, wheel, touch, and keyboard camera input. It publishes camera changes at most once per display frame, anchors wheel zoom at the cursor, and cancels momentum on resets. Reduced-motion preferences skip easing and inertia. Buffered Canvas overlays replenish near their edges, while GPU country meshes follow the camera matrix.
-
-Run `node scripts/native-camera-smoke.mjs` for projection round trips, cursor anchoring, coalesced dragging, pinch transitions, inertia, cancellation, editor ownership, and camera bounds. `atlas-scene-smoke.mjs` checks retained geometry and neighboring chunk invalidation; `atlas-gpu-smoke.mjs` checks real Pixi drawing instructions and fallback control flow in Node. These do not launch a browser or execute GPU rendering.
-
-Run `node scripts/camera-performance-smoke.mjs` to check exact cached half-cell projections against a full-Earth fixture. It reports Node CPU work and projection counts, not browser or GPU frame rate. For comparison, pass `--compare /path/to/previous-renderer.js` to use an earlier renderer's projection block on the same fixture.
-
-Run `node scripts/atlas-smoke.mjs` for atlas topology, coastline, occupation, edited-map, full-Earth cache, and offline-shell checks. Verification remains source inspection, Biome, and Node smoke checks; these checks do not establish browser rendering or frame rate.
-
-The title screen uses a dedicated vector backdrop with bundled 50m geography and scenario colors. Regenerate it with `node scripts/build-title-backdrop.mjs` after changing those source assets.
-
 - Install the locked npm dependencies and use Vite for local development.
 - Deploy the production output from `dist/` through the GitHub Actions Pages workflow.
 - The service worker caches aggressively. After source changes, hard-refresh the browser or bump `CACHE_VERSION`.
 - The game version appears in `index.html`, `workers/service-worker.js`, `package.json` and `package-lock.json`; keep them in sync.
+- Atlas coast assets contain compressed packed coordinates derived from the bundled Natural Earth data. Regenerate one with `node scripts/prepare-atlas-coast.mjs 110m` (or `50m` / `10m`). The title backdrop comes from `node scripts/build-title-backdrop.mjs`.
 
 ## Tech
 
-Vite, strict TypeScript camera/scene modules, PixiJS WebGL with Canvas overlays and fallback, existing JavaScript menus and simulation, IndexedDB caching, and a resident simulation worker. The simulation advances on a fixed logical clock independent of rendering; the UI receives packed unit positions and changed 32-cell map tiles. Editing and diplomacy take an acknowledged state handoff. Country geometry caches world chunks across camera movement.
-
-Presentation paints fresh snapshots at up to 30 Hz independently of monitor refresh, with immediate camera settlement and bounded deferral after expensive snapshot intake. HUD values update only when their displayed text changes. Unit mirrors retain ID lookups and spatial buckets; flag sprites and strength badges are cached by their actual inputs.
-
-Map snapshots send only changed fields within dirty tiles. Occupation-intensity updates refresh city markers without rebuilding political meshes or country regions. Partial political paints traverse the affected tile set, including seam padding, and reuse projected polygon paths. Stable presentation graphs are omitted from later worker snapshots; frequently changing graphs bypass repeated comparisons until a periodic recheck. Full ownership handoffs still return complete state.
-
-Compiled scenarios use MWSC v3 with compact saved-territory runs and deduplicated flag blobs; the v2 decoder and JSON import/export remain supported. Raw reference geography is loaded only when an editing tool needs it. Worker influence grids use lazy Float32 pages; legacy editing receives dense arrays on demand.
+- **Simulation:** a Rust crate in `web-sim/` compiled to `assets/wasm/mw_web_sim.wasm` (`npm run build:wasm`, then commit the `.wasm`). It owns the grid, units, combat, supply and encirclement, the army AI (flow fields on a 4x coarse grid), the war economy and doctrines. It runs in a resident module worker (`workers/war-simulation-worker.js`) through `src/wasm-sim-adapter.ts`, on a fixed logical clock independent of rendering. `cargo test` in `web-sim/` runs its unit tests.
+- **Transport:** the worker sends binary frames (dirty ownership pairs, packed units, side and country stats, events); `src/simulation-client.js` applies them to the main-thread mirrors. A neutral country joining mid-war (`joinWar`) and lend-lease aid are worker commands.
+- **Rendering:** `src/webgl-map-renderer.ts` draws the map, borders, occupation hatching, demilitarized zones, units and battle markers in WebGL2, with Canvas overlays for labels and flags.
+- **Geopolitics and news:** `src/geopolitics.js` (world tension, lend-lease, pacts, interventions), `src/newspaper.js` (front pages and telegraph wires) and `src/peace-conference.js` (war settlements) are DOM-free modules wired up in `src/main.js`.
+- **Replay and chronicle:** `src/timelapse.js` records each war as compact ownership deltas and `src/timelapse-theater.js` plays it back through the map renderer; `src/chronicle.js` stores finished wars in `localStorage` and `src/chronicle-view.js` shows them; `src/bookmarks.js` holds the flashpoints.
+- **Data:** compiled scenarios use MWSC v3; the v2 decoder and JSON import/export remain supported. Raw reference geography is loaded only when an editing tool needs it.
 
 ## Offline Verification
 
-Run `npm run check` for the integration suite and production output checks. Individual checks use `node scripts/<name>-smoke.mjs`; the module-graph check requires `node --experimental-vm-modules scripts/module-graph-smoke.mjs`. Worker/core/client checks use actual simulation code and Node worker threads without a browser.
+Run `npm run check` for TypeScript, Biome, the Node smoke suite, a production build and the build-output checks. Individual checks use `node scripts/<name>-smoke.mjs`; the module-graph check requires `node --experimental-vm-modules scripts/module-graph-smoke.mjs`. The worker and client smokes drive the real WASM engine in Node. None of these launch a browser, so they do not verify rendering or frame rate.
 
-Run `node scripts/soldier-labels-smoke.mjs` for separate fronts, country ownership, surviving personnel, worker snapshots, isolated garrisons, longitude wrapping, curved canvas commands and camera-independent totals. It also reports grouping CPU time for 2,400 formations across 24 fronts; this is a synthetic Node measurement.
-
-The presentation checks are `presentation-runtime-smoke.mjs`, `render-chunks-smoke.mjs`, `render-passes-smoke.mjs`, `unit-render-cache-smoke.mjs`, `simulation-client-smoke.mjs`, and `simulation-worker-smoke.mjs`. They cover fresh-data cadence at different display rates, intake budgets, stable unit identity/removal, sparse terrain paints, flag/badge cache invalidation and ordered transport. `camera-performance-smoke.mjs` reports full and sparse political-paint CPU work; it does not establish browser frame rate.
-
-Measured CPU probes during the performance refactor (synthetic fixtures, not browser FPS):
-
-| Probe | Before | After |
-| --- | ---: | ---: |
-| Repeated 180,000-cell terrain paint | 75.2–95.3 ms | 6.1–6.5 ms |
-| Unchanged 1,200-member allocation among 2,400 units | 24.55 ms | 0.76 ms |
-| Eligible dense friendly group of 1,000 units | 12.36 ms | 0.053 ms |
-| Modern Day compressed package | 1,109,544 bytes | 282,918 bytes |
-
-Sparse influence pages reduce memory for regional wars, with extra scalar lookup cost; `node scripts/influence-storage-benchmark.mjs` measures that tradeoff. Full ownership transfers remain intentionally limited to starting wars and explicit UI edits.
-
-The live overview keeps only current values. Intelligence/contact memory, economy, rebellions, armor, air power, occupation garrisons, experiment recording, rematches, interventions, and native runtime checkpoint exports have been removed. Existing scenario files still load; obsolete options are ignored.
-
-## Code organization
-
-`src/main.js` owns startup, browser state mirrors, menus, and editor integration. Live getter/setter bindings in `runtime-context.js` let browser controllers observe replaced arrays and current state without importing `main.js`. The independent simulation owner in `simulation-core.js` composes combat, AI, influence, territory, and calendar modules through explicit dependencies. `simulation-client.js` synchronizes controls and drawing snapshots, and returns full ownership before browser edits.
-
-`src/editor.js` wires editor tools; `geography-loader.js` and `scenario-loader.js` handle geography and scenario loading. `src/renderer.js` owns the Canvas layer and caches, with separate terrain, unit, label, overlay, and flag passes. Translation data, language application, audio, settings, and exports also have their own modules.
-
-The army AI reserves persistent front sectors and theater reserves before recruiting offensive task forces. Formations receive distinct positions and one authoritative movement order. Shared, budgeted navigation avoids water and neutral territory, while actual enemy contact still resolves combat. Operations assemble, breach, exploit, secure, withdraw and regroup; encirclement proposals either close a narrow enemy salient or envelop a stretch of enemy front with two converging arms, and score well above frontal pushes. Depleted formations rotate out and can replenish from existing reserve personnel.
-
-Enable **Settings → Display → Show Army Decisions** to inspect sector coverage, formation destinations, reserves and withdrawal reasons for the observed side. The optional overlay uses bounded samples. See [Army AI architecture and verification](docs/army-ai.md) for ownership, scheduling, limits and offline evaluation commands. The separate player Commander mode remains retired.
-
-Run `biome check .` after editing. Individual offline checks live in `scripts/*-smoke.mjs`; the module graph check requires `node --experimental-vm-modules scripts/module-graph-smoke.mjs`. It verifies imports and offline-cache coverage without evaluating game code. `render-passes-smoke.mjs` additionally accepts `MW_RENDER_BASELINE` for an optional renderer comparison and uses native Canvas when available for flag-clipping checks. These scripts are offline checks, not interactive playtests.
-
-## Terminal Profiling
-
-Run the actual simulation against the bundled 2022 map, without opening a browser:
+## Benchmark
 
 ```sh
-node scripts/profile-performance.mjs
-node scripts/profile-performance.mjs --case regional --heap --phases
-node scripts/profile-performance.mjs --case regional --spread --output /tmp/mw-spread
-node scripts/profile-performance.mjs --compare /tmp/previous/report.json
+node scripts/bench-wasm-sim.mjs
 ```
 
-The default suite covers Turkey–Iraq, Russia–China, and a four-country European FFA at standard grid resolution. It runs three fresh timing processes per case, then a separate V8 CPU sampling pass and a Node worker transport probe. `--heap` adds allocation sampling; `--phases` adds a separate intrusive timer/counter pass. `--help` lists army size, resolution, warmup, repetition, and output controls. Use the project's supported Node version and installed dependencies.
-
-Reports default to the ignored `performance-results/` directory. Each output directory contains a terminal-readable `report.txt`, a machine-readable `report.json`, and `.cpuprofile` files, plus `.heapprofile` files when requested. Baseline comparisons reject changed workloads, hardware, OS, or Node versions. Keep the machine otherwise idle for timing runs. Debug console logging is suppressed in benchmark processes.
-
-These are controlled deployments using real map data, not exact menu-start reproductions. Loading and warmup are excluded from tick statistics. Worker transport exercises the production core, packed snapshots, changed map tiles, and mirror application through Node worker threads at two logical ticks per snapshot; it excludes the browser worker's real-time timer and rendering. CPU and heap sampling are separate from the reported timing runs. Heap sampling estimates allocation churn, including collected objects; ArrayBuffer memory is reported separately. This measures CPU costs, not browser FPS or GPU rendering.
-
-The harness uses [Node's V8 inspector](https://nodejs.org/api/inspector.html#cpu-profiler) and keeps all profiling machinery out of the game's runtime.
+Runs the WASM simulation headless on the compiled Modern World 2026 geography (large two-country war and an FFA) and prints the time per tick. `--timelapse` also records ten simulated minutes of the large war and prints the timelapse memory. Keep the machine otherwise idle for timing runs.

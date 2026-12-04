@@ -1,22 +1,247 @@
+import { runPeaceConference } from "./peace-conference.js";
 import {
 	createSimulationClock,
 	LIVE_SIMULATION_CLOCK_OPTIONS,
 } from "./simulation-clock.js";
-import { createSimulationCore } from "./simulation-core.js";
 import {
-	applyControlDeltas,
-	applySimulationState,
-	captureSimulationState,
-	collectTransferBuffers,
-	createControlDeltaTracker,
-	createPresentationSnapshot,
-	createPresentationUnitCache,
-	resetPresentationUnitCache,
-	SIMULATION_PROTOCOL_VERSION,
-	unpackPresentationUnits,
-} from "./simulation-protocol.js";
+	COUNTRY_STATS_STRIDE,
+	DOCTRINE_NAMES,
+	EVENT_CAPITAL_FALLEN,
+	EVENT_CAPITULATION,
+	EVENT_EXPLOSION,
+	EVENT_POCKET_WIPE,
+	EVENT_TREATY_OFFER,
+	EVENT_WAR_OVER,
+	SIDE_STATS_STRIDE,
+	WAR_PHASE_NAMES,
+	WASM_PROTOCOL_VERSION,
+	WASM_TICKS_PER_SECOND,
+	WasmSimulationEngine,
+} from "./wasm-sim-adapter.ts";
 
-/** Rendering reads mirrors. Mutations take an acknowledged handoff from the owner. */
+function buildCountrySideLookup(sides, maxLen = 2048) {
+	const table = new Int8Array(maxLen).fill(-1);
+	for (let s = 0; s < sides.length; s++) {
+		const list = sides[s];
+		if (!list) continue;
+		for (let i = 0; i < list.length; i++) {
+			const id = list[i]?.id;
+			if (id > 0 && id < maxLen) table[id] = s;
+		}
+	}
+	return table;
+}
+
+function computeDayOfYear(date) {
+	if (!date) return 180;
+	const month = Math.max(1, Math.min(12, Number(date.month) || 6));
+	const day = Math.max(1, Math.min(31, Number(date.day) || 15));
+	return Math.min(365, Math.max(1, Math.round((month - 1) * 30.4375 + day)));
+}
+
+/**
+ * @param {object} runtime
+ * @param {Float64Array | null} [continuity] engine state from the last handoff of this war
+ */
+function buildWasmInitPayload(runtime, continuity = null) {
+	const len = runtime.gridWidth * runtime.gridHeight;
+	const sovereign = new Uint16Array(runtime.worldControlMap.subarray(0, len));
+	const owner = new Uint16Array(len);
+	const occ = runtime.primaryOccupierMap;
+	for (let i = 0; i < len; i++) {
+		owner[i] = occ && occ[i] > 0 ? occ[i] : sovereign[i];
+	}
+	const deJure = runtime.deJureMap
+		? new Uint16Array(runtime.deJureMap.subarray(0, len))
+		: new Uint16Array(sovereign);
+	const landMask = new Uint8Array(runtime.landMask.subarray(0, len));
+	const terrainMask = runtime.terrainMask
+		? new Float32Array(runtime.terrainMask.subarray(0, len))
+		: null;
+	const riverMask = runtime.riverMask
+		? new Uint8Array(runtime.riverMask.subarray(0, len))
+		: null;
+
+	const countries = [];
+	for (let s = 0; s < runtime.sides.length; s++) {
+		const list = runtime.sides[s];
+		if (!list) continue;
+		for (const c of list) {
+			if (!c?.id) continue;
+			const meta = runtime.countryMetadata?.[c.id - 1];
+			countries.push({
+				id: c.id,
+				side: s,
+				role: c.role || "OFFENSE",
+				strategy: c.strategy || "BALANCED",
+				buff:
+					runtime.getEffectiveBuffState?.(c) ||
+					c.buffState ||
+					meta?.buffState ||
+					"none",
+				atkPct: meta?.customAtk ?? 0,
+				defPct: meta?.customDef ?? 0,
+				pop: meta?.pop || c.pop || 0,
+				initialCells: c.initialCells || 0,
+			});
+		}
+	}
+
+	const hostilityMatrix = [];
+	const sideCount = runtime.sides.length;
+	for (let a = 0; a < sideCount; a++) {
+		for (let b = a + 1; b < sideCount; b++) {
+			const hostile =
+				typeof runtime.areSidesHostile === "function"
+					? Boolean(runtime.areSidesHostile(a, b))
+					: true;
+			hostilityMatrix.push([a, b, hostile]);
+		}
+	}
+
+	const cities = [];
+	const srcCities = runtime.activeTheaterCities?.length
+		? runtime.activeTheaterCities
+		: runtime.cities || [];
+	for (const city of srcCities) {
+		const cell = runtime.getGridIndex?.(city.lat, city.lng) ?? -1;
+		if (cell < 0 || cell >= len) continue;
+		cities.push({
+			cell,
+			sovereignId: sovereign[cell] || city.countryId || 0,
+			pop: city.pop || 0,
+			isCapital: Boolean(city.isCapital),
+		});
+	}
+
+	const bases = (runtime.bases || []).map((b) => ({
+		lat: b.lat,
+		lng: b.lng,
+		side: b.sideIndex ?? 0,
+	}));
+
+	const nominal = runtime.CONFIG?.UNIT_TO_SOLDIER_RATIO || 10_000;
+	const sideManpower = [];
+	for (let s = 0; s < sideCount; s++) {
+		sideManpower.push({
+			side: s,
+			totalSoldiers: runtime.sideSoldiers?.[s] || 0,
+			recruitable: runtime.sideRecruitableManpower?.[s] || 0,
+			soldiersPerUnit: runtime.soldiersPerUnit?.[s] || nominal,
+		});
+	}
+
+	const units = (runtime.units || []).map((u) => ({
+		lat: u.lat,
+		lng: u.lng,
+		countryId: u.countryId || u.sovereignId || 0,
+		side: u.sideIndex,
+		personnel: u.personnel || nominal,
+		isAlpenjager: Boolean(u.isAlpenjager),
+		deployTicks: u.deployTimer || 0,
+	}));
+
+	// Resuming the same war: append `[unitCount, kind...]` so units keep their
+	// doctrine roll (255 = unknown, e.g. placed in God Mode, rolls afresh).
+	let resume = null;
+	if (continuity?.length) {
+		const srcUnits = runtime.units || [];
+		resume = new Float64Array(continuity.length + 1 + srcUnits.length);
+		resume.set(continuity);
+		resume[continuity.length] = srcUnits.length;
+		for (let i = 0; i < srcUnits.length; i++) {
+			const kind = srcUnits[i]?.kind;
+			resume[continuity.length + 1 + i] =
+				Number.isInteger(kind) && kind >= 0 && kind <= 3 ? kind : 255;
+		}
+	}
+
+	const payload = {
+		gridWidth: runtime.gridWidth,
+		gridHeight: runtime.gridHeight,
+		gridRes: runtime.CONFIG?.GRID_RES || 0.15,
+		seed: (Date.now() ^ ((runtime.simFrameCount || 0) * 2654435761)) >>> 0,
+		owner,
+		sovereign,
+		deJure,
+		landMask,
+		terrainMask,
+		riverMask,
+		mountainsEnabled: Boolean(runtime.mountainsEnabled),
+		bombsDisabled: Boolean(runtime.bombsDisabled),
+		peaceTreatiesDisabled: Boolean(runtime.peaceTreatiesDisabled),
+		dayOfYear: computeDayOfYear(runtime.gameTimeDate),
+		warGraceTicks: runtime.CONFIG?.WAR_GRACE_TICKS || 600,
+		maxUnitsPerSide: runtime.CONFIG?.MAX_UNITS_PER_SIDE || 6000,
+		nominalPersonnel: nominal,
+		unitBaseHealth: runtime.CONFIG?.UNIT_BASE_HEALTH || 100,
+		countries,
+		hostilityMatrix,
+		cities,
+		bases,
+		sideManpower,
+		units,
+		continuity: resume,
+	};
+
+	const transferables = [
+		owner.buffer,
+		sovereign.buffer,
+		deJure.buffer,
+		landMask.buffer,
+	];
+	if (terrainMask) transferables.push(terrainMask.buffer);
+	if (riverMask) transferables.push(riverMask.buffer);
+	if (resume) transferables.push(resume.buffer);
+
+	return { payload, transferables };
+}
+
+function buildControlSnapshot(runtime) {
+	const paused =
+		Boolean(runtime.isPaused) || runtime.gameState !== "SIMULATING";
+	const speed = runtime.simSpeed || 1;
+	const dayBucket =
+		Math.floor(computeDayOfYear(runtime.gameTimeDate) / 10) * 10 + 5;
+	const countries = [];
+	let sig = `${paused ? 1 : 0}|${speed}|${dayBucket}|${runtime.mountainsEnabled ? 1 : 0}|${runtime.bombsDisabled ? 1 : 0}|${runtime.peaceTreatiesDisabled ? 1 : 0}`;
+	for (let s = 0; s < runtime.sides.length; s++) {
+		const list = runtime.sides[s];
+		if (!list) continue;
+		for (let i = 0; i < list.length; i++) {
+			const c = list[i];
+			if (!c?.id) continue;
+			const meta = runtime.countryMetadata?.[c.id - 1];
+			const role = c.role || "OFFENSE";
+			const strategy = c.strategy || "BALANCED";
+			const buff =
+				runtime.getEffectiveBuffState?.(c) ||
+				c.buffState ||
+				meta?.buffState ||
+				"none";
+			const atkPct = meta?.customAtk ?? 0;
+			const defPct = meta?.customDef ?? 0;
+			sig += `;${c.id}:${role}:${strategy}:${buff}:${atkPct}:${defPct}`;
+			countries.push({ id: c.id, role, strategy, buff, atkPct, defPct });
+		}
+	}
+	return {
+		sig,
+		speed,
+		paused,
+		patch: {
+			mountainsEnabled: Boolean(runtime.mountainsEnabled),
+			bombsDisabled: Boolean(runtime.bombsDisabled),
+			peaceTreatiesDisabled: Boolean(runtime.peaceTreatiesDisabled),
+			dayOfYear: dayBucket,
+			countries,
+		},
+	};
+}
+
+/**
+ * Zero-copy binary client for the Rust/WASM simulation worker.
+ */
 export function createSimulationClient(
 	runtime,
 	{
@@ -29,147 +254,615 @@ export function createSimulationClient(
 		onSnapshot = /** @type {(info?: { fullOwner?: boolean }) => void} */ (
 			() => {}
 		),
+		/** Every applied binary frame, after the mirrors are updated (timelapse recording). */
+		onFrame = /** @type {(frame: any) => void} */ (() => {}),
 	} = {},
 ) {
-	let worker = null,
-		local = null,
-		clock = null,
-		localTimer = null,
-		epoch = 0,
-		active = false,
-		ready = null,
-		handoff = null,
-		queue = Promise.resolve(),
-		signature = "",
-		lastLocalSnapshot = 0;
+	let worker = null;
+	let localEngine = null;
+	let localClock = null;
+	let localTimer = null;
+	let epoch = 0;
+	let active = false;
+	let ready = null;
+	let handoff = null;
+	let handoffPromise = null;
+	let queue = Promise.resolve();
 	let nextRequest = 0;
 	let pendingEdits = 0;
+	let editGeneration = 0;
+	/** Engine state saved by the last handoff, used by the next start() of the same war. */
+	let resumeContinuity = null;
 	let presentationRevision = 0;
 	let pendingPresentationWorkMs = 0;
-	// Construction precedes the application's live state initialization.
-	const presentationUnitCache = createPresentationUnitCache();
-	let handoffPromise = null,
-		editGeneration = 0,
-		lastPerf = null,
-		perfResetGeneration = 0;
-	const events = [];
+	let controlSig = "";
+	let countrySideLookup = new Int8Array(2048).fill(-1);
+
 	const now = () => globalThis.performance?.now?.() ?? Date.now();
-	function runPresentationIntake(fullOwner, apply) {
-		const startedAt = now();
-		let applied = false;
-		try {
-			apply();
-			applied = true;
-		} finally {
-			if (applied) {
-				presentationRevision++;
-				try {
-					onSnapshot({ fullOwner });
-				} finally {
-					pendingPresentationWorkMs += Math.max(0, now() - startedAt);
+
+	function refreshSideLookup() {
+		countrySideLookup = buildCountrySideLookup(runtime.sides || []);
+	}
+
+	function applyStatsFromArrays(sideStats, countryStats) {
+		const sideCount = runtime.sides.length;
+		let totalCells = 0;
+		const sideCells = new Array(sideCount).fill(0);
+		const sideCities = new Array(sideCount).fill(0);
+
+		for (let s = 0; s < sideCount; s++) {
+			const off = s * SIDE_STATS_STRIDE;
+			if (off + SIDE_STATS_STRIDE > sideStats.length) break;
+			const unitsCount = sideStats[off];
+			const soldiers = sideStats[off + 1];
+			const recruitable = sideStats[off + 2];
+			const casualties = sideStats[off + 3];
+			const cells = sideStats[off + 4];
+			const citiesCount = sideStats[off + 5];
+			const phaseIdx = Math.round(sideStats[off + 6]);
+
+			if (runtime._cachedSideUnitCounts)
+				runtime._cachedSideUnitCounts[s] = Math.round(unitsCount);
+			if (runtime._cachedSideSoldierEsts)
+				runtime._cachedSideSoldierEsts[s] = soldiers;
+			if (runtime.sideSoldiers) runtime.sideSoldiers[s] = soldiers;
+			if (runtime.sideRecruitableManpower)
+				runtime.sideRecruitableManpower[s] = recruitable;
+			if (runtime.sideCasualties) runtime.sideCasualties[s] = casualties;
+			if (runtime._sideWarPhase) {
+				runtime._sideWarPhase[s] = WAR_PHASE_NAMES[phaseIdx] || "STALEMATE";
+			}
+			sideCells[s] = cells;
+			sideCities[s] = Math.round(citiesCount);
+			totalCells += cells;
+		}
+
+		if (runtime._cachedSideTerritoryCounts) {
+			for (let s = 0; s < sideCount; s++) {
+				runtime._cachedSideTerritoryCounts[s] = sideCells[s];
+			}
+		}
+		if (runtime._cachedSideTerritoryPcts) {
+			const denom = Math.max(1, totalCells);
+			for (let s = 0; s < sideCount; s++) {
+				runtime._cachedSideTerritoryPcts[s] = Math.round(
+					(sideCells[s] / denom) * 100,
+				);
+			}
+		}
+
+		// Mirror city counts and country retention onto ledger snapshot for War Overview
+		if (!runtime._territoryLedgerSnapshot) {
+			runtime._territoryLedgerSnapshot = { sides: [], countries: new Map() };
+		}
+		const ledgerSides = runtime._territoryLedgerSnapshot.sides || [];
+		for (let s = 0; s < sideCount; s++) {
+			ledgerSides[s] = {
+				sideIndex: s,
+				cellsControlled: sideCells[s],
+				citiesControlled: sideCities[s],
+			};
+		}
+		runtime._territoryLedgerSnapshot.sides = ledgerSides;
+		if (!(runtime._territoryLedgerSnapshot.countries instanceof Map)) {
+			runtime._territoryLedgerSnapshot.countries = new Map();
+		}
+		const ledgerCountries = runtime._territoryLedgerSnapshot.countries;
+
+		// Build initialCells lookup from active sides
+		const initialByCid = new Map();
+		for (let s = 0; s < sideCount; s++) {
+			for (const c of runtime.sides[s] || []) {
+				if (c?.id && c.initialCells > 0) initialByCid.set(c.id, c.initialCells);
+			}
+		}
+
+		// Update per-country stats, casualties & territory retention
+		for (
+			let off = 0;
+			off + COUNTRY_STATS_STRIDE <= countryStats.length;
+			off += COUNTRY_STATS_STRIDE
+		) {
+			const cid = countryStats[off];
+			const controlled = countryStats[off + 1];
+			const occupied = countryStats[off + 2];
+			const casualties = countryStats[off + 3];
+			const citiesCount = countryStats[off + 4];
+			const unitCount = countryStats[off + 5];
+			const isActive = countryStats[off + 6] !== 0;
+			const industry = countryStats[off + 7] ?? 100;
+			const fuel = countryStats[off + 8] ?? 100;
+			const warSupport = countryStats[off + 9] ?? 75;
+			const doctrineIdx = countryStats[off + 10] ?? 255;
+			const equipment = countryStats[off + 11] ?? 0;
+
+			runtime.countryCasualties?.set(cid, casualties);
+			runtime.latestCountryStats?.set(cid, {
+				controlled,
+				occupied,
+				casualties,
+				cities: citiesCount,
+				units: unitCount,
+				active: isActive,
+				industry,
+				fuel,
+				warSupport,
+				doctrine: DOCTRINE_NAMES[doctrineIdx] || null,
+				equipment,
+			});
+
+			const prev = ledgerCountries.get(cid);
+			const deJureTotal =
+				initialByCid.get(cid) || prev?.deJureTotal || controlled || 0;
+			const retained = Math.min(deJureTotal, Math.max(0, controlled));
+			const sIdx = cid < countrySideLookup.length ? countrySideLookup[cid] : -1;
+			const bySide = prev?.deJureControlBySide || {};
+			if (sIdx >= 0) bySide[sIdx] = retained;
+			ledgerCountries.set(cid, {
+				deJureTotal,
+				deJureControlBySide: bySide,
+			});
+		}
+	}
+
+	function syncPopulationsFromControlMap() {
+		const ctrl = runtime.worldControlMap;
+		const dej = runtime.deJureMap;
+		const land = runtime.landMask;
+		const metaList = runtime.countryMetadata;
+		if (!ctrl?.length || !dej?.length || !metaList?.length) return;
+
+		const maxId = metaList.length + 1;
+		const deJureTotals = new Int32Array(maxId);
+		/** @type {Map<number, Map<number, number>>} */
+		const heldByOwner = new Map();
+
+		for (let i = 0; i < metaList.length; i++) {
+			const m = metaList[i];
+			if (m && m.basePop == null && m.pop != null) {
+				m.basePop = m.pop;
+			}
+		}
+
+		for (let i = 0; i < ctrl.length; i++) {
+			if (land && land[i] === 0) continue;
+			const d = dej[i];
+			const o = ctrl[i];
+			if (d <= 0 || d >= maxId) continue;
+			deJureTotals[d]++;
+			if (o > 0 && o < maxId) {
+				let byDeJure = heldByOwner.get(o);
+				if (!byDeJure) {
+					byDeJure = new Map();
+					heldByOwner.set(o, byDeJure);
 				}
-			} else {
-				pendingPresentationWorkMs += Math.max(0, now() - startedAt);
+				byDeJure.set(d, (byDeJure.get(d) || 0) + 1);
+			}
+		}
+
+		for (let i = 0; i < metaList.length; i++) {
+			const m = metaList[i];
+			if (!m) continue;
+			const byDeJure = heldByOwner.get(m.id);
+			if (!byDeJure || byDeJure.size === 0) {
+				if (m.basePop != null) m.pop = 0;
+				continue;
+			}
+			let totalPop = 0;
+			for (const [d, held] of byDeJure.entries()) {
+				const dTotal = deJureTotals[d];
+				if (dTotal <= 0) continue;
+				const dMeta = metaList[d - 1];
+				const dPop = dMeta?.basePop ?? dMeta?.pop ?? 0;
+				if (dPop > 0) totalPop += dPop * Math.min(1, held / dTotal);
+			}
+			if (totalPop > 0 || m.basePop != null) {
+				m.pop = Math.round(totalPop);
 			}
 		}
 	}
-	function applyFullOwnerState(state, pendingEvents = []) {
-		runPresentationIntake(true, () => {
-			// Jobs and ledgers close over their owner's arrays. A full return replaces
-			// those arrays; dirtying the old ledger cannot retarget its references.
-			const fieldGeneration = runtime._frontlineWorkerGeneration || 0;
-			const territoryGeneration = runtime._frontlineTerritoryGeneration || 0;
-			runtime._simulationJobs?.clear("simulation-handoff");
-			applySimulationState(runtime, state);
-			const reset = {
-				_territoryLedger: null,
-				_territoryLedgerCitiesSource: null,
-				_territoryLedgerCitiesLength: -1,
-				_territoryLedgerAppliedCitiesRevision: -1,
-				_territoryLedgerDecisionTick: Number.NEGATIVE_INFINITY,
-				_territoryDecisionPending: false,
-				frontlineDirLat: null,
-				frontlineDirLng: null,
-				frontlineFieldTick: -999,
-				_frontlineWorkerPendingField: true,
-				_workerBusy: false,
-				_frontlineWorkerGeneration:
-					Math.max(fieldGeneration, runtime._frontlineWorkerGeneration || 0) +
-					1,
-				_frontlineTerritoryGeneration:
-					Math.max(
-						territoryGeneration,
-						runtime._frontlineTerritoryGeneration || 0,
-					) + 1,
-				_coastalLandIndices: [],
-				_coastalTopologyReady: false,
-				adjacencyCache: null,
-				_neutralBorderCacheSignature: "",
-				_neutralBorderPolys: {},
-				_influenceCityGridSource: null,
-				_influenceCityGridSourceLength: -1,
-				_influenceCityGridWorldGeneration: -1,
-				_enemyCityCacheGeneration: -1,
-				_enemyCityCacheSource: null,
-				_enemyCityCandidatesBySide: [],
-			};
-			for (const [key, value] of Object.entries(reset))
-				if (key in runtime) runtime[key] = value;
-			resetPresentationUnitCache(presentationUnitCache, runtime.units);
-			runtime._mopUpOwnedCellCache?.clear();
-			runtime._mopUpDeJureCellCache?.clear();
-			runtime._battleHash?.clear();
-			runtime._tacticalGrid?.bySide.clear();
-			// Keep the owner's current layout/slots, plans, manpower and history.
-			runtime.syncFrontlineWorkerPendingState?.();
-			runtime.flushTerritoryLedger?.();
-			runtime.scheduleCoastalTopologyJob?.();
-			runtime.resetLocalSimulationClock?.();
-			for (const event of pendingEvents) onEvent(event.type, ...event.args);
-			onEvent("onPoliticalMapChanged");
-		});
+
+	function syncCitiesOwnershipFromControlMap() {
+		const cities = runtime.cities;
+		const ctrl = runtime.worldControlMap;
+		if (!cities?.length || !ctrl?.length || !runtime.getGridIndex) return;
+		for (let i = 0; i < cities.length; i++) {
+			const city = cities[i];
+			if (!city) continue;
+			const idx = runtime.getGridIndex(city.lat, city.lng);
+			if (idx >= 0 && idx < ctrl.length && ctrl[idx] > 0) {
+				city.ownerId = ctrl[idx];
+			}
+		}
 	}
-	function applySnapshot(snapshot) {
-		runPresentationIntake(false, () => {
-			applyControlDeltas(runtime, snapshot.tiles);
-			applySimulationState(runtime, snapshot.values, {
-				preserveCountryControls: true,
+
+	function smoothWarzoneBorders(warZone) {
+		const ctrl = runtime.worldControlMap;
+		const land = runtime.landMask;
+		const w = runtime.gridWidth;
+		const h = runtime.gridHeight;
+		if (!ctrl?.length || !land?.length || !(w > 2 && h > 2)) return;
+		let maxId = 0;
+		for (let i = 0; i < ctrl.length; i++) {
+			if (ctrl[i] > maxId) maxId = ctrl[i];
+		}
+		if (maxId <= 0) return;
+		const freq = new Uint16Array(maxId + 1);
+		const activeIds = new Uint32Array(9);
+		const temp = new Uint16Array(ctrl.length);
+
+		for (let pass = 0; pass < 3; pass++) {
+			temp.set(ctrl);
+			for (let y = 1; y < h - 1; y++) {
+				const row = y * w;
+				for (let x = 1; x < w - 1; x++) {
+					const idx = row + x;
+					if (warZone[idx] === 0 || land[idx] === 0) continue;
+					let activeCount = 0;
+					let maxFreq = 0;
+					let winner = ctrl[idx];
+					for (let dy = -1; dy <= 1; dy++) {
+						const rOff = dy * w;
+						for (let dx = -1; dx <= 1; dx++) {
+							const owner = ctrl[idx + rOff + dx];
+							if (owner > 0 && owner <= maxId) {
+								if (freq[owner] === 0) activeIds[activeCount++] = owner;
+								const next = ++freq[owner];
+								if (next > maxFreq) {
+									maxFreq = next;
+									winner = owner;
+								}
+							}
+						}
+					}
+					if (maxFreq >= 6) temp[idx] = winner;
+					for (let k = 0; k < activeCount; k++) freq[activeIds[k]] = 0;
+				}
+			}
+			ctrl.set(temp);
+		}
+	}
+
+	function commitCapitulationBorders(countryId, winnerSide) {
+		const ctrl = runtime.worldControlMap;
+		const occ = runtime.primaryOccupierMap;
+		const dom = runtime.dominantSideMap;
+		const land = runtime.landMask;
+		if (!ctrl?.length || !land?.length || countryId <= 0) return;
+
+		const fallbackWinnerId =
+			runtime.sides?.[winnerSide]?.find((c) => c?.id && c.id !== countryId)
+				?.id || 0;
+
+		for (let i = 0; i < ctrl.length; i++) {
+			if (land[i] === 0) continue;
+			if (ctrl[i] === countryId || (occ && occ[i] === countryId)) {
+				const occupiedBy = occ ? occ[i] : 0;
+				const recipient =
+					occupiedBy > 0 && occupiedBy !== countryId
+						? occupiedBy
+						: fallbackWinnerId;
+				if (recipient > 0) {
+					ctrl[i] = recipient;
+					if (occ) occ[i] = recipient;
+					if (dom) dom[i] = winnerSide;
+				}
+			}
+		}
+
+		syncCitiesOwnershipFromControlMap();
+		syncPopulationsFromControlMap();
+		runtime.countryLabelAnchors?.clear?.();
+		runtime.adjacencyCache = null;
+		runtime.generateProvinces?.();
+		runtime.influenceLayer?.invalidate?.(runtime.RENDER_LAYERS?.ALL ?? 31);
+	}
+
+	/** Every nation that fought this war (capitulated ones included) with its side. */
+	function warCombatants() {
+		const bySide = new Map();
+		for (const c of runtime.initialCombatants || []) {
+			if (c?.id > 0 && c.sideIndex >= 0) bySide.set(c.id, c.sideIndex);
+		}
+		const current = new Set();
+		(runtime.sides || []).forEach((list, s) => {
+			for (const c of list || []) {
+				if (!(c?.id > 0)) continue;
+				bySide.set(c.id, s);
+				current.add(c.id);
+			}
+		});
+		const combatants = [];
+		const capitulated = new Set();
+		for (const [id, side] of bySide) {
+			combatants.push({ id, side });
+			if (!current.has(id)) capitulated.add(id);
+		}
+		return { combatants, capitulated };
+	}
+
+	/**
+	 * Ends the war on the map. Victories and negotiated peace go through the AI peace
+	 * conference (annexation, puppets, cessions, liberation, DMZs); white peace leaves
+	 * sovereign borders untouched. Returns the settlement, or null for white peace.
+	 */
+	function commitTreatyBorders(treatyType, winnerSide) {
+		const ctrl = runtime.worldControlMap;
+		const occ = runtime.primaryOccupierMap;
+		const dom = runtime.dominantSideMap;
+		const land = runtime.landMask;
+		if (!ctrl?.length || !land?.length) return null;
+
+		const isWhitePeace = treatyType === 2;
+		let settlement = null;
+		if (!isWhitePeace) {
+			const { combatants, capitulated } = warCombatants();
+			settlement = runPeaceConference({
+				ctrl,
+				occ: occ || null,
+				land,
+				deJure: runtime.deJureMap || null,
+				prewar: runtime.initialWorldControlMapSnapshot || null,
+				gridWidth: runtime.gridWidth,
+				gridHeight: runtime.gridHeight,
+				combatants,
+				capitulated,
+				winnerSide,
+				treatyType: treatyType === 1 ? 1 : 3,
+				isHostile: (a, b) =>
+					typeof runtime.areSidesHostile === "function"
+						? Boolean(runtime.areSidesHostile(a, b))
+						: a !== b,
+				popOf: (id) => {
+					const meta = runtime.countryMetadata?.[id - 1];
+					return meta?.pop || meta?.basePop || 0;
+				},
+				canLiberate: (id) => Boolean(runtime.countryMetadata?.[id - 1]?.name),
 			});
-			runtime.units = unpackPresentationUnits(
-				snapshot.units,
-				runtime.units,
-				presentationUnitCache,
-			);
-			if (
-				runtime.perf &&
-				(snapshot.metrics.controlGeneration == null ||
-					snapshot.metrics.controlGeneration === perfResetGeneration)
-			) {
-				const { history = [], ...counters } = snapshot.metrics;
-				Object.assign(runtime.perf, counters);
-				runtime.perf._history.push(...history);
-				if (runtime.perf._history.length > runtime.PERF_TICK_HISTORY_LIMIT)
-					runtime.perf._history.splice(
-						0,
-						runtime.perf._history.length - runtime.PERF_TICK_HISTORY_LIMIT,
-					);
+		}
+		const warZone = new Uint8Array(ctrl.length);
+		for (let i = 0; i < ctrl.length; i++) {
+			if (land[i] !== 2) continue;
+			warZone[i] = 1;
+			if (settlement) ctrl[i] = settlement.finalOwner[i];
+			land[i] = 1;
+			if (occ) occ[i] = 0;
+			if (dom) dom[i] = -1;
+			runtime.clearCellInfluence?.(i);
+		}
+
+		if (!isWhitePeace) {
+			smoothWarzoneBorders(warZone);
+		}
+		syncCitiesOwnershipFromControlMap();
+		syncPopulationsFromControlMap();
+		runtime.countryLabelAnchors?.clear?.();
+		runtime.adjacencyCache = null;
+		runtime.generateProvinces?.();
+		runtime.recalculateAllBounds?.(true);
+		runtime.influenceLayer?.clearWasmFrame?.();
+		runtime.influenceLayer?.invalidate?.(runtime.RENDER_LAYERS?.ALL ?? 31);
+		return settlement;
+	}
+
+	function dispatchEvents(events) {
+		if (!events || events.length === 0) return;
+		for (let i = 0; i + 3 < events.length; i += 4) {
+			const type = events[i];
+			const a = events[i + 1];
+			const b = events[i + 2];
+			const c = events[i + 3];
+			if (type === EVENT_EXPLOSION) {
+				onEvent("playExplosionSound", a, b);
+			} else if (type === EVENT_CAPITULATION) {
+				const countryId = a;
+				const oldSide = b;
+				const winnerSide = c;
+				commitCapitulationBorders(countryId, winnerSide);
+				const meta = runtime.countryMetadata?.[countryId - 1];
+				const sideList = runtime.sides?.[oldSide];
+				if (sideList) {
+					const idx = sideList.findIndex((item) => item?.id === countryId);
+					if (idx !== -1) {
+						const removed = sideList.splice(idx, 1)[0];
+						if (removed) removed.isCapitulated = true;
+					}
+				}
+				refreshSideLookup();
+				onEvent("presentCapitulation", {
+					id: countryId,
+					name: meta?.name || `Country ${countryId}`,
+					sideIndex: oldSide,
+					winnerSide,
+				});
+				onEvent("onConflictMapChanged");
+			} else if (type === EVENT_TREATY_OFFER) {
+				onEvent("showTreatyOffer", a, b !== 0);
+			} else if (type === EVENT_CAPITAL_FALLEN) {
+				const meta = runtime.countryMetadata?.[a - 1];
+				const holderMeta = runtime.countryMetadata?.[b - 1];
+				onEvent("presentCapitalFallen", {
+					countryId: a,
+					countryName: meta?.name || `Country ${a}`,
+					holderId: b,
+					holderName: holderMeta?.name || "the enemy",
+					holderSide: c,
+				});
+			} else if (type === EVENT_POCKET_WIPE) {
+				onEvent("presentPocketWipe", {
+					lng: a / 100,
+					lat: b / 100,
+					capturedMen: Math.max(0, c),
+				});
+			} else if (type === EVENT_WAR_OVER) {
+				const treatyType = a;
+				const winnerSide = b;
+				// Last look at the war map before the treaty rewrites it.
+				onEvent("prepareWarEnd", { treatyType, winnerSide });
+				const settlement = commitTreatyBorders(treatyType, winnerSide);
+				if (settlement) {
+					onEvent("presentPeaceSettlement", {
+						settlement,
+						treatyType,
+						winnerSide,
+					});
+				}
+				runtime.gameState = "WAR_OVER";
+				runtime.isPaused = true;
+				const winnerName =
+					typeof runtime.getSideDisplayName === "function"
+						? runtime.getSideDisplayName(winnerSide)
+						: `Side ${String.fromCharCode(65 + Math.max(0, winnerSide))}`;
+				onEvent("presentTreatyStart");
+				onEvent("presentTreatyNotice", {
+					winnerName,
+					loserNames: "",
+					isTotalCapitulation: treatyType === 1,
+					isNegotiatedPeace: treatyType === 3,
+				});
+				onEvent("onConflictMapChanged");
+				onEvent("presentTreatyFinished");
+			}
+		}
+	}
+
+	function applyBinaryFrame(frame) {
+		const startedAt = now();
+		try {
+			const prevTick = runtime._simTickCount || 0;
+			const nextTick = frame.tick;
+			const deltaTicks = Math.max(0, nextTick - prevTick);
+			runtime._simTickCount = nextTick;
+			runtime.simFrameCount = nextTick * 2;
+
+			if (deltaTicks > 0 && typeof runtime.tickGameTime === "function") {
+				// Each WASM tick is 1/30th second of sim time (2 legacy ticks)
+				runtime.tickGameTime(
+					(deltaTicks * (1000 / WASM_TICKS_PER_SECOND)) /
+						Math.max(runtime.simSpeed || 1, 0.01),
+				);
 			}
 
-			for (const event of snapshot.events || [])
-				onEvent(event.type, ...event.args);
-		});
+			// Apply incremental cell ownership changes to main-thread mirrors
+			const dirty = frame.dirtyPairs;
+			const occ = runtime.primaryOccupierMap;
+			const dom = runtime.dominantSideMap;
+			if (dirty?.length && occ && dom) {
+				for (let i = 0; i + 1 < dirty.length; i += 2) {
+					const idx = dirty[i];
+					const newOwner = dirty[i + 1];
+					if (idx < occ.length) {
+						occ[idx] = newOwner;
+						dom[idx] =
+							newOwner < countrySideLookup.length
+								? countrySideLookup[newOwner]
+								: -1;
+					}
+				}
+			}
+
+			applyStatsFromArrays(frame.sideStats, frame.countryStats);
+			onFrame(frame);
+
+			// Update perf history if active
+			if (runtime.perf?.active && frame.ticksStepped > 0) {
+				const avgTickMs = frame.tickMs / frame.ticksStepped;
+				runtime.perf._history?.push(avgTickMs);
+				const limit = runtime.PERF_TICK_HISTORY_LIMIT || 300;
+				if (runtime.perf._history?.length > limit) {
+					runtime.perf._history.splice(0, runtime.perf._history.length - limit);
+				}
+			}
+
+			// Push binary buffers straight to WebGL2 renderer (zero JS unit allocation!)
+			runtime.influenceLayer?.applyWasmFrame?.(frame);
+
+			dispatchEvents(frame.events);
+
+			presentationRevision++;
+			onSnapshot({ fullOwner: false });
+		} finally {
+			pendingPresentationWorkMs += Math.max(0, now() - startedAt);
+		}
 	}
+
+	function applyHandoffState(state) {
+		const startedAt = now();
+		try {
+			const len = Math.min(state.owner.length, runtime.worldControlMap.length);
+			runtime.worldControlMap.set(state.sovereign.subarray(0, len));
+			if (runtime.primaryOccupierMap) {
+				runtime.primaryOccupierMap.set(state.owner.subarray(0, len));
+			}
+			if (runtime.dominantSideMap) {
+				for (let i = 0; i < len; i++) {
+					const ownerId = state.owner[i];
+					runtime.dominantSideMap[i] =
+						ownerId < countrySideLookup.length
+							? countrySideLookup[ownerId]
+							: -1;
+				}
+			}
+
+			// Unpack live units back into JS array for editor / diplomacy / god mode
+			const nom = runtime.CONFIG?.UNIT_TO_SOLDIER_RATIO || 10_000;
+			const f32 = state.units;
+			const u32 = new Uint32Array(f32.buffer, f32.byteOffset, f32.length);
+			const restoredUnits = [];
+			for (let i = 0; i + 5 < f32.length; i += 6) {
+				const lng = f32[i + 2];
+				const lat = f32[i + 3];
+				const bits = u32[i + 4];
+				const countryId = bits & 0xffff;
+				const sideIndex = (bits >>> 16) & 0xf;
+				const flags = (bits >>> 20) & 0x7f;
+				const kind = (bits >>> 27) & 3;
+				const str = f32[i + 5];
+				restoredUnits.push({
+					id: i / 6 + 1,
+					lat,
+					lng,
+					countryId,
+					sideIndex,
+					personnel: Math.max(1, Math.round(str * nom)),
+					isAtSea: (flags & 1) !== 0,
+					isEncircled: (flags & 2) !== 0,
+					isAlpenjager: (flags & 8) !== 0,
+					kind,
+				});
+			}
+			runtime.units = restoredUnits;
+			// The next start() of this same war resumes from here.
+			resumeContinuity = state.continuity?.length ? state.continuity : null;
+			runtime._simTickCount = state.tick;
+			runtime.simFrameCount = state.tick * 2;
+			applyStatsFromArrays(state.sideStats, state.countryStats);
+			runtime.influenceLayer?.clearWasmFrame?.();
+			dispatchEvents(state.events);
+			onEvent("onPoliticalMapChanged");
+			presentationRevision++;
+			onSnapshot({ fullOwner: true });
+		} finally {
+			pendingPresentationWorkMs += Math.max(0, now() - startedAt);
+		}
+	}
+
 	function stop({ invalidateEdits = true } = {}) {
-		if (invalidateEdits) editGeneration++;
+		if (invalidateEdits) {
+			editGeneration++;
+			// A full stop ends this war: the next start() is a new one.
+			resumeContinuity = null;
+		}
 		active = false;
 		epoch++;
 		worker?.terminate();
 		worker = null;
 		clearTimeout(localTimer);
 		localTimer = null;
-		local = null;
-		clock = null;
-		signature = "";
+		localEngine = null;
+		localClock = null;
+		controlSig = "";
+		runtime.influenceLayer?.clearWasmFrame?.();
 		if (ready) {
 			ready.reject(new Error("Simulation stopped before readiness"));
 			ready = null;
@@ -179,72 +872,69 @@ export function createSimulationClient(
 			handoff = null;
 		}
 	}
-	function startLocal(state) {
-		const trackerState = {};
-		local = createSimulationCore(state, {
-			onEvent: (type, ...args) => {
-				events.push({ type, args });
-				if (type === "onConflictMapChanged" || type === "onPoliticalMapChanged")
-					trackerState.tracker?.markAll();
+
+	async function startLocal(payload) {
+		const created = await WasmSimulationEngine.create();
+		created.init(payload);
+		localEngine = created;
+		localClock = createSimulationClock(
+			() => {
+				if (!localEngine || localEngine.warOver) return false;
+				localEngine.step(1);
+				return !localEngine.warOver;
 			},
-			onControlCellsChanged: (indices) => {
-				if (indices == null) trackerState.tracker?.markAll();
-				else
-					for (const index of typeof indices === "number" ? [indices] : indices)
-						trackerState.tracker?.markCell(index);
+			{
+				...LIVE_SIMULATION_CLOCK_OPTIONS,
+				ticksPerSecond: WASM_TICKS_PER_SECOND,
+				maxTicksPerTurn: 6,
+				maxTurnMs: 12,
+				speed: runtime.simSpeed || 1,
+				paused: Boolean(runtime.isPaused),
 			},
-		});
-		trackerState.tracker = createControlDeltaTracker(local.state);
-		clock = createSimulationClock(() => local.tick(), {
-			...LIVE_SIMULATION_CLOCK_OPTIONS,
-			speed: local.state.simSpeed,
-			paused: local.state.isPaused,
-		});
+		);
+		applyBinaryFrame(localEngine.extractFrame(true, 0, 0));
 		const turn = () => {
-			if (!active || !local) return;
+			if (!active || !localEngine || !localClock) return;
 			try {
-				clock.pump(performance.now());
-				if (
-					performance.now() - lastLocalSnapshot >= 1000 / 30 ||
-					events.length
-				) {
-					const snapshot = createPresentationSnapshot(
-						local.state,
-						trackerState.tracker,
-						{
-							includeTopology: events.some(
-								(event) =>
-									event.type === "onConflictMapChanged" ||
-									event.type === "onPoliticalMapChanged",
-							),
-						},
-					);
-					snapshot.events = events.splice(0);
-					applySnapshot(snapshot);
-					lastLocalSnapshot = performance.now();
+				const t0 = now();
+				const res = localClock.pump(t0);
+				if (res.ticks > 0) {
+					const tickMs = now() - t0;
+					applyBinaryFrame(localEngine.extractFrame(false, tickMs, res.ticks));
 				}
-			} catch (error) {
+			} catch (err) {
 				active = false;
-				console.error("Simulation stopped", error);
+				console.error("Local WASM simulation failed:", err);
 			}
-			if (active) localTimer = setTimeout(turn, 8);
+			if (active && !localEngine.warOver) {
+				localTimer = setTimeout(turn, 16);
+			}
 		};
-		localTimer = setTimeout(turn, 8);
+		localTimer = setTimeout(turn, 16);
 	}
+
 	async function start() {
 		stop({ invalidateEdits: false });
 		const generation = epoch;
-		const initial = captureSimulationState(runtime);
-		// Edits and scenario resets may replace mirrors while reusing unit IDs.
-		resetPresentationUnitCache(presentationUnitCache, runtime.units);
+		refreshSideLookup();
+		const continuity = resumeContinuity;
+		resumeContinuity = null;
+		const { payload, transferables } = buildWasmInitPayload(
+			runtime,
+			continuity,
+		);
+		controlSig = "";
 		active = true;
+
 		try {
 			worker = workerFactory();
 			await new Promise((resolve, reject) => {
 				const timeout = setTimeout(
 					() =>
-						ready?.reject(new Error("Simulation worker did not initialize")),
-					5000,
+						ready?.reject(
+							new Error("WASM simulation worker did not initialize"),
+						),
+					8000,
 				);
 				ready = {
 					resolve: () => {
@@ -252,37 +942,39 @@ export function createSimulationClient(
 						ready = null;
 						resolve();
 					},
-					reject: (error) => {
+					reject: (err) => {
 						clearTimeout(timeout);
 						ready = null;
-						reject(error);
+						reject(err);
 					},
 				};
 				worker.onmessage = ({ data }) => {
 					if (data.epoch !== epoch) return;
-					if (data.type === "READY") ready?.resolve();
-					else if (data.type === "SNAPSHOT") {
-						applySnapshot(data.snapshot);
-						worker?.postMessage({ type: "ACK", epoch });
+					if (data.type === "READY") {
+						ready?.resolve();
+					} else if (data.type === "FRAME") {
+						try {
+							applyBinaryFrame(data.frame);
+						} finally {
+							worker?.postMessage({ type: "ACK", epoch });
+						}
 					} else if (data.type === "HANDOFF") {
 						if (!handoff || data.requestId !== handoff.requestId) return;
-						applyFullOwnerState(data.state, data.events);
-						handoff?.resolve();
+						applyHandoffState(data.handoff);
+						handoff.resolve();
 						handoff = null;
 					} else if (data.type === "ERROR") {
-						console.error("Simulation worker failed", data.message);
+						console.error("WASM simulation worker failed:", data.message);
 						if (ready) ready.reject(new Error(data.message));
-						else if (data.state) {
-							worker?.terminate();
-							worker = null;
-							applyFullOwnerState(data.state, data.events);
-							if (handoff) {
-								handoff.resolve();
-								handoff = null;
-							} else startLocal(data.state);
-						} else {
+						else {
 							active = false;
 							runtime.isPaused = true;
+							runtime.updateSpeedControls?.();
+							runtime.influenceLayer?.clearWasmFrame?.();
+							if (runtime.statusText) {
+								runtime.statusText.innerText =
+									"Simulation paused (engine error — check console)";
+							}
 							worker?.terminate();
 							worker = null;
 							handoff?.reject(new Error(data.message));
@@ -290,43 +982,49 @@ export function createSimulationClient(
 						}
 					}
 				};
-				worker.onerror = (error) => {
-					if (ready) ready.reject(error);
+				worker.onerror = (err) => {
+					if (ready) ready.reject(err);
 					else {
 						active = false;
 						runtime.isPaused = true;
+						runtime.updateSpeedControls?.();
+						runtime.influenceLayer?.clearWasmFrame?.();
+						if (runtime.statusText) {
+							runtime.statusText.innerText =
+								"Simulation paused (worker error — check console)";
+						}
 						worker?.terminate();
 						worker = null;
-						handoff?.reject(error);
+						handoff?.reject(err);
 						handoff = null;
-						console.error("Simulation worker failed", error);
+						console.error("WASM simulation worker error:", err);
 					}
 				};
 				worker.postMessage(
 					{
 						type: "INIT",
 						epoch,
-						version: SIMULATION_PROTOCOL_VERSION,
-						state: initial,
+						version: WASM_PROTOCOL_VERSION,
+						speed: runtime.simSpeed || 1,
+						paused: Boolean(runtime.isPaused),
+						payload,
 					},
-					collectTransferBuffers(initial),
+					transferables,
 				);
 			});
-			if (
-				generation === epoch &&
-				Object.getOwnPropertyDescriptor(runtime, "sideInfluenceMaps")?.set
-			)
-				runtime.sideInfluenceMaps = [];
-		} catch (error) {
+		} catch (err) {
 			if (generation !== epoch) return;
 			worker?.terminate();
 			worker = null;
-			console.warn("Using local simulation owner:", error.message);
-			startLocal(captureSimulationState(runtime));
-			if (Object.getOwnPropertyDescriptor(runtime, "sideInfluenceMaps")?.set)
-				runtime.sideInfluenceMaps = [];
+			console.warn(
+				"Falling back to local WASM simulation:",
+				err?.message || err,
+			);
+			const fresh = buildWasmInitPayload(runtime, continuity);
+			await startLocal(fresh.payload);
 		}
 	}
+
 	async function suspend() {
 		if (handoffPromise) return handoffPromise;
 		if (!active) {
@@ -339,24 +1037,18 @@ export function createSimulationClient(
 		syncControls();
 		active = false;
 		clearTimeout(localTimer);
-		if (local) {
-			applyFullOwnerState(
-				captureSimulationState(local.state, { denseInfluence: true }),
-				events.splice(0),
-			);
-			local = null;
-			clock = null;
+		localTimer = null;
+		if (localEngine) {
+			applyHandoffState(localEngine.extractHandoff());
+			localEngine = null;
+			localClock = null;
 			return;
 		}
 		if (worker) {
 			const pending = new Promise((resolve, reject) => {
 				const requestId = ++nextRequest;
 				handoff = { resolve, reject, requestId };
-				worker.postMessage({
-					type: "HANDOFF",
-					epoch,
-					requestId,
-				});
+				worker.postMessage({ type: "HANDOFF", epoch, requestId });
 			});
 			handoffPromise = pending
 				.then(() => {
@@ -369,6 +1061,7 @@ export function createSimulationClient(
 			return handoffPromise;
 		}
 	}
+
 	function edit(mutation) {
 		if (!active && !handoff && pendingEdits === 0) return mutation();
 		pendingEdits++;
@@ -389,8 +1082,9 @@ export function createSimulationClient(
 					generation === epoch &&
 					runtime.gameState === "SIMULATING" &&
 					!runtime.godModeActive
-				)
+				) {
 					await start();
+				}
 			}
 		});
 		result
@@ -401,72 +1095,143 @@ export function createSimulationClient(
 		queue = result.catch(() => {});
 		return result;
 	}
-	function command(command) {
-		if (worker && active)
-			worker.postMessage({ type: "COMMAND", epoch, command });
-		else if (local && active) local.command(command);
+
+	/**
+	 * A neutral nation enters the running war on `sideIdx` (AI intervention). Its land joins
+	 * the war zone here and in the simulation, which musters its first brigades at once.
+	 */
+	function joinWar(countryId, sideIdx, manpower) {
+		if (!active || !(countryId > 0) || !(sideIdx >= 0)) return false;
+		if ((countrySideLookup[countryId] ?? -1) >= 0) return false;
+		const meta = runtime.countryMetadata?.[countryId - 1];
+		const ctrl = runtime.worldControlMap;
+		const land = runtime.landMask;
+		if (!meta || !ctrl?.length || !land?.length) return false;
+		let cells = 0;
+		for (let i = 0; i < ctrl.length; i++) {
+			if (ctrl[i] !== countryId || land[i] === 0) continue;
+			cells++;
+			land[i] = 2;
+		}
+		if (!cells) return false;
+		if (!runtime.sides[sideIdx]) runtime.sides[sideIdx] = [];
+		runtime.sides[sideIdx].push({
+			id: countryId,
+			name: meta.name,
+			color: meta.color,
+			role: "OFFENSE",
+			strategy: "BALANCED",
+			buffState: meta.buffState || "none",
+			overlordId: meta.overlordId || null,
+			initialCells: cells,
+			joinedMidWar: true,
+		});
+		runtime.initialCombatants?.push({
+			id: countryId,
+			name: meta.name,
+			sideIndex: sideIdx,
+		});
+		refreshSideLookup();
+		command({
+			type: "JOIN_WAR",
+			countryId,
+			side: sideIdx,
+			pop: meta.pop || meta.basePop || 0,
+			manpower: Math.max(0, manpower || 0),
+		});
+		runtime.adjacencyCache = null;
+		runtime.recalculateAllBounds?.(true);
+		runtime.updateSidesUI?.();
+		runtime.influenceLayer?.invalidate?.(runtime.RENDER_LAYERS?.ALL ?? 31);
+		return true;
 	}
+
+	function command(cmd) {
+		if (!active || !cmd) return;
+		let normalized = cmd;
+		if (cmd.type === "APPLY_TREATY") {
+			const tStr = String(cmd.treatyType || "").toUpperCase();
+			const treatyCode =
+				tStr === "WHITE_PEACE" ? 2 : tStr === "PEACE_TREATY" ? 3 : 1;
+			normalized = {
+				type: "APPLY_TREATY",
+				treatyType: treatyCode,
+				winnerSide: cmd.winnerSideIdx ?? 0,
+			};
+		}
+		if (worker) {
+			worker.postMessage({ type: "COMMAND", epoch, command: normalized });
+		} else if (localEngine) {
+			if (normalized.type === "APPLY_TREATY") {
+				localEngine.applyTreaty(normalized.treatyType, normalized.winnerSide);
+				applyBinaryFrame(localEngine.extractFrame(true, 0, 0));
+			} else if (normalized.type === "LAUNCH_BOMB") {
+				localEngine.launchBomb(
+					normalized.startLat,
+					normalized.startLng,
+					normalized.targetLat,
+					normalized.targetLng,
+					normalized.side,
+				);
+			} else if (normalized.type === "LEND_LEASE") {
+				localEngine.lendLease(
+					normalized.side ?? 0,
+					normalized.manpower ?? 0,
+					normalized.equipment ?? 0,
+					normalized.fuel ?? 0,
+				);
+			} else if (normalized.type === "JOIN_WAR") {
+				localEngine.joinWar(
+					normalized.countryId ?? 0,
+					normalized.side ?? 0,
+					normalized.pop ?? 0,
+					normalized.manpower ?? 0,
+				);
+			}
+		}
+	}
+
 	function syncControls() {
 		if (!active) return;
-		if (runtime.perf !== lastPerf) {
-			lastPerf = runtime.perf;
-			perfResetGeneration++;
-		}
-		const control = {
-			perfResetGeneration,
-			perfTrackingPaused: runtime.perf?._trackingPaused || false,
-			type: "CONTROL",
-			treatyNoticeVisible: runtime.isTreatyNoticeVisible?.() || false,
-			paused: runtime.isPaused || runtime.gameState !== "SIMULATING",
-			speed: runtime.simSpeed,
-			CONFIG: runtime.CONFIG,
-			mountainsEnabled: runtime.mountainsEnabled,
-			bombsDisabled: runtime.bombsDisabled,
-			peaceTreatiesDisabled: runtime.peaceTreatiesDisabled,
-			invisibleBuffsEnabled: runtime.invisibleBuffsEnabled,
-			perfMode: runtime.perf?._mode || "off",
-			countryPatches: runtime.sides
-				.flat()
-				.map(({ id, name, role, strategy, buffState, hiddenBuffState }) => ({
-					name,
-					id,
-					role,
-					strategy,
-					buffState,
-					hiddenBuffState:
-						hiddenBuffState ??
-						runtime.countryMetadata[id - 1]?.hiddenBuffState ??
-						"none",
-				})),
-		};
-		const next = JSON.stringify(control);
-		if (next === signature) return;
-		signature = next;
-		if (worker) worker.postMessage({ ...control, epoch });
-		else if (local) {
-			local.command(control);
-			clock.configure({
-				speed: local.state.simSpeed,
-				paused: local.state.isPaused || local.state.gameState !== "SIMULATING",
+		const snap = buildControlSnapshot(runtime);
+		if (snap.sig === controlSig) return;
+		controlSig = snap.sig;
+		if (worker) {
+			worker.postMessage({
+				type: "CONTROL",
+				epoch,
+				speed: snap.speed,
+				paused: snap.paused,
+				patch: snap.patch,
+			});
+		} else if (localEngine && localClock) {
+			localEngine.applyControl(snap.patch);
+			localClock.configure({
+				speed: snap.speed,
+				paused: snap.paused,
 			});
 		}
 	}
+
 	if (globalThis.document?.addEventListener) {
-		for (const event of ["input", "change", "click"])
+		for (const event of ["input", "change", "click"]) {
 			document.addEventListener(event, syncControls);
+		}
 	}
+
 	return {
 		start,
 		stop,
 		suspend,
 		edit,
 		command,
+		joinWar,
 		syncControls,
 		get active() {
 			return active;
 		},
 		get ownsState() {
-			return !!(worker || local);
+			return Boolean(worker || localEngine);
 		},
 		get presentationRevision() {
 			return presentationRevision;

@@ -1,5 +1,7 @@
 # Army AI architecture
 
+> **Removed from the web build.** This describes the JavaScript army AI (`src/ai-*.js`, `army-*.js`, `ground-*.js`) that the Rust/WASM overhaul replaced. The code is still in git history (for example commit `a2e5066`) and stays the behavioral reference for the native port in `native/`. The commands and files named below no longer exist on this branch.
+
 The active simulation owner runs all strategic decisions and movement. Browser mirrors only display the results. The strategic pipeline remains **PROPOSE → WEIGH → DECIDE → EXECUTE → REASSESS**. The army command layer turns selected plans into persistent front coverage, operational formations and explicit movement orders.
 
 ## Ownership and scheduling

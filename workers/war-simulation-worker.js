@@ -2,173 +2,207 @@ import {
 	createSimulationClock,
 	LIVE_SIMULATION_CLOCK_OPTIONS,
 } from "../src/simulation-clock.js";
-import { createSimulationCore } from "../src/simulation-core.js";
 import {
-	captureSimulationState,
-	collectTransferBuffers,
-	createControlDeltaTracker,
-	createPresentationSnapshot,
-	createPresentationSnapshotCache,
-	SIMULATION_PROTOCOL_VERSION,
-} from "../src/simulation-protocol.js";
+	collectFrameTransferables,
+	collectHandoffTransferables,
+	WASM_PROTOCOL_VERSION,
+	WASM_TICKS_PER_SECOND,
+	WasmSimulationEngine,
+} from "../src/wasm-sim-adapter.ts";
 
-let core,
-	clock,
-	tracker,
-	epoch,
-	timer,
-	outstanding = false,
-	lastSnapshot = 0;
-let topology = false;
+let engine = null;
+let clock = null;
+let epoch = 0;
+let timer = null;
+let outstanding = false;
 let lastPublishedTick = -1;
-let presentationCache = createPresentationSnapshotCache();
-const events = [];
-function publish(force = false) {
-	if (
-		core &&
-		!force &&
-		core.state._simTickCount === lastPublishedTick &&
-		!events.length
-	)
-		return;
-	if (
-		!core ||
-		outstanding ||
-		(!force && performance.now() - lastSnapshot < 1000 / 30)
-	)
-		return;
-	const snapshot = createPresentationSnapshot(core.state, tracker, {
-		includeTopology: topology,
-		cache: presentationCache,
-		reuseBaselineForWorker: true,
-	});
-	topology = false;
-	lastPublishedTick = core.state._simTickCount;
-	snapshot.events = events.splice(0);
-	lastSnapshot = performance.now();
-	outstanding = true;
-	self.postMessage(
-		{ type: "SNAPSHOT", epoch, snapshot },
-		collectTransferBuffers({ units: snapshot.units, tiles: snapshot.tiles }),
-	);
-}
-// A message posted to ourselves yields to queued commands without the 4 ms
-// clamp nested timers get, so a backlog runs back to back instead of idling.
+let pendingFullSync = false;
+let pendingForcePublish = false;
+let lastTurnTickMs = 0;
+let lastTurnTicks = 0;
+
 const wake = new MessageChannel();
 let loop = 0;
 wake.port1.onmessage = ({ data }) => {
 	if (data === loop) turn();
 };
+
 function stopLoop() {
 	clearTimeout(timer);
+	timer = null;
 	loop++;
 }
+
+function publish(force = false) {
+	if (!engine) return;
+	if (outstanding) {
+		if (force) pendingForcePublish = true;
+		return;
+	}
+	const shouldForce = force || pendingForcePublish;
+	pendingForcePublish = false;
+	const currentTick = engine.tick;
+	if (!shouldForce && currentTick === lastPublishedTick && !pendingFullSync)
+		return;
+	const frame = engine.extractFrame(
+		pendingFullSync,
+		lastTurnTickMs,
+		lastTurnTicks,
+	);
+	pendingFullSync = false;
+	lastTurnTickMs = 0;
+	lastTurnTicks = 0;
+	lastPublishedTick = currentTick;
+	outstanding = true;
+	self.postMessage(
+		{ type: "FRAME", epoch, frame },
+		collectFrameTransferables(frame),
+	);
+}
+
 function schedule() {
-	if (core.state.gameState !== "SIMULATING") return;
+	if (timer !== null) {
+		clearTimeout(timer);
+		timer = null;
+	}
+	if (!engine || !clock || engine.warOver) return;
 	const { paused, pendingTicks, tickMs, accumulatorMs, speed } =
 		clock.snapshot();
 	if (!paused && pendingTicks > 0) {
 		wake.port2.postMessage(loop);
 		return;
 	}
-	// Sleep until the next tick is due, polling at most every 8 ms.
-	const dueMs = paused ? 8 : (tickMs - accumulatorMs) / speed;
-	timer = setTimeout(turn, Math.min(8, Math.max(1, dueMs)));
+	const dueMs = paused ? 16 : (tickMs - accumulatorMs) / Math.max(0.05, speed);
+	timer = setTimeout(turn, Math.min(16, Math.max(1, dueMs)));
 }
+
 function turn() {
-	if (!core) return;
+	if (!engine || !clock) return;
 	try {
-		clock.pump(performance.now());
-		publish(events.length > 0);
+		const t0 = performance.now();
+		const res = clock.pump(t0);
+		if (res.ticks > 0) {
+			lastTurnTickMs += performance.now() - t0;
+			lastTurnTicks += res.ticks;
+		}
+		publish(engine.warOver);
 		schedule();
 	} catch (error) {
-		clock.configure({ paused: true });
-		const state = captureSimulationState(core.state, { denseInfluence: true });
+		clock?.configure({ paused: true });
 		self.postMessage({
 			type: "ERROR",
 			epoch,
-			message: error.stack || error.message,
-			state,
+			message: error?.stack || String(error),
 		});
 	}
 }
-self.onmessage = ({ data }) => {
+
+self.onmessage = async ({ data }) => {
 	try {
 		if (data.type === "INIT") {
 			stopLoop();
-			epoch = data.epoch;
+			const initEpoch = data.epoch;
+			epoch = initEpoch;
 			outstanding = false;
-			events.length = 0;
-			topology = false;
 			lastPublishedTick = -1;
-			presentationCache = createPresentationSnapshotCache();
-			if (data.version !== SIMULATION_PROTOCOL_VERSION)
-				throw new Error("Simulation protocol mismatch");
-			core = createSimulationCore(data.state, {
-				onEvent: (type, ...args) => {
-					events.push({ type, args });
-					if (
-						type === "onConflictMapChanged" ||
-						type === "onPoliticalMapChanged"
-					) {
-						topology = true;
-						tracker?.markAll();
-					}
+			pendingFullSync = true;
+			pendingForcePublish = false;
+			lastTurnTickMs = 0;
+			lastTurnTicks = 0;
+			if (data.version !== WASM_PROTOCOL_VERSION) {
+				throw new Error("WASM simulation protocol mismatch");
+			}
+			const created = await WasmSimulationEngine.create(data.wasmBytes);
+			if (initEpoch !== epoch) return;
+			created.init(data.payload);
+			engine = created;
+			clock = createSimulationClock(
+				() => {
+					if (!engine || engine.warOver) return false;
+					engine.step(1);
+					return !engine.warOver;
 				},
-				onControlCellsChanged: (indices) => {
-					if (indices == null) tracker?.markAll();
-					else
-						for (const index of typeof indices === "number"
-							? [indices]
-							: indices)
-							tracker?.markCell(index);
+				{
+					...LIVE_SIMULATION_CLOCK_OPTIONS,
+					ticksPerSecond: WASM_TICKS_PER_SECOND,
+					maxTicksPerTurn: 10,
+					maxTurnMs: 12,
+					speed: data.speed || 1,
+					paused: Boolean(data.paused),
 				},
-			});
-			tracker = createControlDeltaTracker(core.state);
-			clock = createSimulationClock(() => core.tick(), {
-				...LIVE_SIMULATION_CLOCK_OPTIONS,
-				speed: core.state.simSpeed,
-				paused: core.state.isPaused,
-			});
+			);
 			self.postMessage({ type: "READY", epoch });
-			turn();
+			publish(true);
+			schedule();
 			return;
 		}
-		if (data.epoch !== epoch || !core) return;
+
+		if (data.epoch !== epoch || !engine) return;
+
 		if (data.type === "ACK") {
 			outstanding = false;
-			publish(events.length > 0 || data.requestSnapshot === true);
+			publish(data.requestSnapshot === true);
 		} else if (data.type === "CONTROL") {
-			core.command(data);
-			clock.configure({
-				speed: core.state.simSpeed,
-				paused: core.state.isPaused || core.state.gameState !== "SIMULATING",
-			});
+			if (data.patch) engine.applyControl(data.patch);
+			if (clock) {
+				clock.configure({
+					speed: data.speed,
+					paused: data.paused,
+				});
+			}
+			schedule();
 		} else if (data.type === "COMMAND") {
-			core.command(data.command);
+			const cmd = data.command || {};
+			if (cmd.type === "APPLY_TREATY") {
+				engine.applyTreaty(cmd.treatyType ?? 1, cmd.winnerSide ?? 0);
+				pendingFullSync = true;
+			} else if (cmd.type === "LAUNCH_BOMB") {
+				engine.launchBomb(
+					cmd.startLat,
+					cmd.startLng,
+					cmd.targetLat,
+					cmd.targetLng,
+					cmd.side,
+				);
+			} else if (cmd.type === "PAINT_CELLS" && cmd.pairs) {
+				engine.paintCells(cmd.pairs);
+			} else if (cmd.type === "SPAWN_UNIT" && cmd.unit) {
+				engine.spawnUnit(cmd.unit);
+			} else if (cmd.type === "LEND_LEASE") {
+				engine.lendLease(
+					cmd.side ?? 0,
+					cmd.manpower ?? 0,
+					cmd.equipment ?? 0,
+					cmd.fuel ?? 0,
+				);
+			} else if (cmd.type === "JOIN_WAR") {
+				engine.joinWar(
+					cmd.countryId ?? 0,
+					cmd.side ?? 0,
+					cmd.pop ?? 0,
+					cmd.manpower ?? 0,
+				);
+			}
 			publish(true);
 		} else if (data.type === "HANDOFF") {
 			stopLoop();
-			clock.configure({ paused: true });
-			const state = captureSimulationState(core.state, {
-				denseInfluence: true,
-			});
+			clock?.configure({ paused: true });
+			const handoff = engine.extractHandoff();
 			self.postMessage(
 				{
 					type: "HANDOFF",
 					epoch,
 					requestId: data.requestId,
-					state,
-					events: events.splice(0),
+					handoff,
 				},
-				collectTransferBuffers(state),
+				collectHandoffTransferables(handoff),
 			);
 		}
 	} catch (error) {
 		self.postMessage({
 			type: "ERROR",
 			epoch,
-			message: error.stack || error.message,
+			message: error?.stack || String(error),
 		});
 	}
 };

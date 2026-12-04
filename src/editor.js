@@ -432,7 +432,8 @@ function updateEditorToolPage(page) {
 	];
 	if (buttons.every(Boolean))
 		buttons.forEach((button, index) => {
-			button.style.background = page === index + 1 ? "#2e86de" : "#444";
+			button.classList.toggle("is-active", page === index + 1);
+			button.style.background = "";
 		});
 }
 

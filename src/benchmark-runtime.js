@@ -297,8 +297,9 @@ export function createBenchmarkRuntime(runtime) {
 		if (runtime.viewModeBtn) {
 			runtime.viewModeBtn.innerText =
 				runtime.viewMode === "FLAG" ? "FLAG VIEW" : "POLITICAL";
-			runtime.viewModeBtn.style.background =
-				runtime.viewMode === "FLAG" ? "#8e44ad" : "#3498db";
+			runtime.viewModeBtn.dataset.mode =
+				runtime.viewMode === "FLAG" ? "flag" : "political";
+			runtime.viewModeBtn.style.background = "";
 		}
 		runtime.recalculateAllBounds();
 		if (runtime.influenceLayer) runtime.influenceLayer._forceRender = true;

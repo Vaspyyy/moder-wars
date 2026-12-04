@@ -1,0 +1,2910 @@
+//! Top-level simulation world, tick execution, combat, capture, recruitment,
+//! diplomacy/capitulation, bombs/explosions, and packed HUD/event outputs.
+
+use crate::ai::AiNavigator;
+use crate::grid::{FLAG_LAND, FLAG_WARZONE, Grid, MAX_SIDES, wrap_lng, wrap_lng_delta};
+use crate::rng::Rng;
+use crate::units::{
+    SPATIAL_H, SPATIAL_W, UNIT_FLAG_ALPENJAGER, UNIT_FLAG_AT_SEA, UNIT_FLAG_DEAD,
+    UNIT_FLAG_ENCIRCLED, UNIT_FLAG_IN_BATTLE, UNIT_FLAG_NAVAL_TRANSPORT, UNIT_KIND_AMPHIBIOUS,
+    UNIT_KIND_ARMOR, UNIT_KIND_ARTILLERY, UNIT_KIND_INFANTRY, Units,
+};
+
+/// Logical tick rate: 30 Hz at 1x speed (2x step scale vs legacy 60 Hz) for smooth continuous border updates.
+pub const TICKS_PER_SECOND: f32 = 30.0;
+pub const STEP_SCALE: f32 = 2.0;
+
+// Config flags bitmask
+pub const CFG_MOUNTAINS: u32 = 1 << 0;
+pub const CFG_BOMBS_DISABLED: u32 = 1 << 1;
+pub const CFG_PEACE_DISABLED: u32 = 1 << 2;
+
+// Event types emitted in `events: Vec<i32>` (stride = 4: [type, a, b, c])
+pub const EVENT_CAPITULATION: i32 = 1; // a = country_id, b = old_side, c = winner_side
+pub const EVENT_WAR_OVER: i32 = 2; // a = treaty_type (1=FULL_CAP, 2=WHITE_PEACE), b = winner_side
+pub const EVENT_EXPLOSION: i32 = 3; // a = lat*1000, b = lng*1000
+pub const EVENT_TREATY_OFFER: i32 = 4; // a = proposer_side, b = will_accept (0/1)
+pub const EVENT_POCKET_WIPE: i32 = 5; // a = lng*100, b = lat*100, c = captured_men
+pub const EVENT_CAPITAL_FALLEN: i32 = 6; // a = country_id, b = new holder country_id, c = holder side
+
+/// Per-side stats stride in `side_stats_out: Vec<f64>`:
+/// `[units, soldiers, recruitable, casualties, controlled_cells, cities, war_phase, active]`
+pub const SIDE_STATS_STRIDE: usize = 8;
+
+/// Per-country stats stride in `country_stats_out: Vec<u32>`:
+/// `[country_id, controlled_cells, occupied_cells, casualties, cities, units, active,
+///   industry_pct, fuel_pct, war_support_pct, doctrine, equipment]`
+pub const COUNTRY_STATS_STRIDE: usize = 12;
+
+// National military doctrines (AI-chosen, visibly change how a nation fights)
+pub const DOCTRINE_DEEP_BATTLE: u8 = 0; // armor-heavy breakthrough spearheads
+pub const DOCTRINE_ATTRITION: u8 = 1; // artillery & entrenched defense
+pub const DOCTRINE_EXPEDITIONARY: u8 = 2; // amphibious / air-sea power projection
+pub const DOCTRINE_GUERRILLA: u8 = 3; // infantry, home-soil resilience, stubborn pockets
+pub const DOCTRINE_UNASSIGNED: u8 = 255;
+
+/// Pick a combined-arms archetype for a new brigade from a doctrine's force mix.
+pub fn doctrine_pick_kind(doctrine: u8, roll: f32) -> u8 {
+    // (infantry, armor, artillery) cumulative thresholds; remainder = amphibious
+    let (inf, arm, art) = match doctrine {
+        DOCTRINE_DEEP_BATTLE => (0.50, 0.84, 0.96),
+        DOCTRINE_ATTRITION => (0.60, 0.70, 0.98),
+        DOCTRINE_EXPEDITIONARY => (0.52, 0.68, 0.80),
+        DOCTRINE_GUERRILLA => (0.84, 0.88, 0.98),
+        _ => (0.64, 0.84, 0.96),
+    };
+    if roll < inf {
+        UNIT_KIND_INFANTRY
+    } else if roll < arm {
+        UNIT_KIND_ARMOR
+    } else if roll < art {
+        UNIT_KIND_ARTILLERY
+    } else {
+        UNIT_KIND_AMPHIBIOUS
+    }
+}
+
+/// Industrial equipment points consumed to field one new brigade of `kind`.
+pub fn equipment_cost(kind: u8) -> f32 {
+    match kind {
+        UNIT_KIND_ARMOR => 3.0,
+        UNIT_KIND_ARTILLERY => 2.0,
+        UNIT_KIND_AMPHIBIOUS => 1.5,
+        _ => 0.4,
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Country {
+    pub id: u16,
+    pub side: i8,
+    pub active: bool,
+    pub role: u8,     // 0 = OFFENSE, 1 = SUPPORT
+    pub strategy: u8, // 0 = BALANCED, 1 = DEFENSIVE, 2 = AGGRESSIVE, 3 = BLITZ, 4 = TURTLE
+    pub buff: u8,     // 0 = none, 1 = buff, 2 = super, 3 = godly, 4 = weakened, 5 = crippled
+    pub atk_pct: f32,
+    pub def_pct: f32,
+    pub pop: f64,
+    pub initial_cells: u32,
+    pub casualties: u64,
+    pub unit_count: u32,
+    pub city_count: u32,
+    pub capital_lost: bool,
+    pub capital_fall_tick: u32,
+    /// Cached city indices into `World::cities` belonging originally to this country.
+    pub own_city_indices: Vec<u32>,
+    /// Small sample of land cell indices for fallback spawning (never scans 500k cells!).
+    pub spawn_cells: Vec<u32>,
+    // --- War economy & doctrine (AI-only, observable in War Overview) ---
+    pub doctrine: u8,
+    /// Current industrial capacity as % of pre-war base (held + captured cities).
+    pub industry: f32,
+    pub initial_industry: f64,
+    /// Stockpiled equipment points used to field armor/artillery/amphibious brigades.
+    pub equipment: f32,
+    /// Fuel reserves 0..100 (armor consumes, industry refines).
+    pub fuel: f32,
+    /// Domestic war support 0..100 (drains with losses/defeats; low = peace overtures, collapse).
+    pub war_support: f32,
+    pub last_casualties: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct City {
+    pub cell: u32,
+    pub coarse_cell: u32,
+    pub lat: f32,
+    pub lng: f32,
+    pub sovereign_id: u16,
+    pub pop: u32,
+    pub is_capital: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Base {
+    pub lat: f32,
+    pub lng: f32,
+    pub side: u8,
+}
+
+#[derive(Clone, Debug)]
+pub struct Bomb {
+    pub start_lat: f32,
+    pub start_lng: f32,
+    pub target_lat: f32,
+    pub target_lng: f32,
+    pub cur_lat: f32,
+    pub cur_lng: f32,
+    pub progress: f32,
+    pub peak_alt: f32,
+    pub side: u8,
+}
+
+#[derive(Clone, Debug)]
+pub struct Explosion {
+    pub lat: f32,
+    pub lng: f32,
+    pub life: u8,
+    pub max_radius: f32,
+}
+
+pub struct World {
+    pub grid: Grid,
+    pub units: Units,
+    pub ai: AiNavigator,
+    pub rng: Rng,
+
+    pub tick: u32,
+    pub war_over: bool,
+    pub config_flags: u32,
+    pub war_grace_ticks: u32,
+    pub max_units_per_side: u32,
+    pub nominal_personnel: f32,
+    pub unit_base_health: f32,
+
+    pub side_count: usize,
+    pub hostility: [u8; MAX_SIDES * MAX_SIDES],
+    pub side_soldiers: [f64; MAX_SIDES],
+    pub initial_side_soldiers: [f64; MAX_SIDES],
+    pub side_recruitable: [f64; MAX_SIDES],
+    pub side_casualties: [f64; MAX_SIDES],
+    pub soldiers_per_unit: [f32; MAX_SIDES],
+    pub side_unit_counts: [u32; MAX_SIDES],
+    pub side_city_counts: [u32; MAX_SIDES],
+    pub side_war_phase: [u8; MAX_SIDES], // 0=STALEMATE, 1=ADVANCING, 2=RETREATING, 3=COLLAPSING
+    pub side_prev_cells: [u32; MAX_SIDES],
+    pub last_capitulation_tick: u32,
+    pub last_treaty_tick: u32,
+
+    pub countries: Vec<Country>,
+    /// Lookup from `country_id` -> index in `self.countries` (or `u16::MAX` if absent).
+    pub country_slot: Vec<u16>,
+    pub cities: Vec<City>,
+    /// Fast lookup: is fine cell index a city? (sparse sorted or bitset)
+    city_bits: Vec<u64>,
+    pub bases: Vec<Base>,
+    pub bombs: Vec<Bomb>,
+    pub explosions: Vec<Explosion>,
+
+    // Reusable per-tick scratch buffers
+    city_coarse_scratch: Vec<(u32, i8, bool)>,
+    pub render_bombs: Vec<f32>, // stride 6: [cur_lng, cur_lat, start_lng, start_lat, progress, side]
+    pub render_explosions: Vec<f32>, // stride 4: [lng, lat, life_ratio, max_radius]
+    pub side_stats_out: Vec<f64>,
+    pub country_stats_out: Vec<u32>,
+    pub events: Vec<i32>,
+    pub day_of_year: u16,
+    /// Accumulated casualties per 4x coarse cell for the Casualty Heatmap map mode.
+    pub coarse_casualties: Vec<u32>,
+    /// Interleaved RG8 buffer (`cw * ch * 2`): R = supply state, G = log casualty heat.
+    pub coarse_overlay: Vec<u8>,
+    pub coarse_overlay_dirty: bool,
+    ai_side_cursor: usize,
+    last_pocket_event_tick: u32,
+    pocket_wipe_acc_men: u32,
+    pocket_wipe_acc_lat: f32,
+    pocket_wipe_acc_lng: f32,
+    pocket_wipe_acc_n: u32,
+    /// Exchange buffer for `export_continuity` / `import_continuity` (JS handoffs).
+    pub continuity_buf: Vec<f64>,
+}
+
+/// Layout version of the continuity buffer exchanged across JS handoffs.
+pub const CONTINUITY_VERSION: f64 = 1.0;
+const CONTINUITY_HEADER: usize = 6;
+const CONTINUITY_SIDE_FIELDS: usize = 6;
+const CONTINUITY_COUNTRY_FIELDS: usize = 14;
+
+impl World {
+    pub fn new(width: usize, height: usize, grid_res: f32, seed: u64) -> Self {
+        let grid = Grid::new(width, height, grid_res);
+        let cw = grid.cw;
+        let ch = grid.ch;
+        let cell_count = width * height;
+        Self {
+            grid,
+            units: Units::new(),
+            ai: AiNavigator::new(cw, ch),
+            rng: Rng::new(seed),
+            tick: 0,
+            war_over: false,
+            config_flags: CFG_MOUNTAINS,
+            war_grace_ticks: 150, // 10s at 15 Hz
+            max_units_per_side: 1200,
+            nominal_personnel: 1000.0,
+            unit_base_health: 100.0,
+            side_count: 2,
+            hostility: [0; MAX_SIDES * MAX_SIDES],
+            side_soldiers: [0.0; MAX_SIDES],
+            initial_side_soldiers: [0.0; MAX_SIDES],
+            side_recruitable: [0.0; MAX_SIDES],
+            side_casualties: [0.0; MAX_SIDES],
+            soldiers_per_unit: [1000.0; MAX_SIDES],
+            side_unit_counts: [0; MAX_SIDES],
+            side_city_counts: [0; MAX_SIDES],
+            side_war_phase: [0; MAX_SIDES],
+            side_prev_cells: [0; MAX_SIDES],
+            last_capitulation_tick: 0,
+            last_treaty_tick: 0,
+            countries: Vec::with_capacity(64),
+            country_slot: vec![u16::MAX; 1024],
+            cities: Vec::with_capacity(2048),
+            city_bits: vec![0; cell_count.div_ceil(64)],
+            bases: Vec::with_capacity(64),
+            bombs: Vec::with_capacity(32),
+            explosions: Vec::with_capacity(32),
+            city_coarse_scratch: Vec::with_capacity(2048),
+            render_bombs: Vec::with_capacity(32 * 6),
+            render_explosions: Vec::with_capacity(32 * 4),
+            side_stats_out: vec![0.0; MAX_SIDES * SIDE_STATS_STRIDE],
+            country_stats_out: Vec::with_capacity(64 * COUNTRY_STATS_STRIDE),
+            events: Vec::with_capacity(64),
+            day_of_year: 180,
+            coarse_casualties: vec![0; cw * ch],
+            coarse_overlay: vec![0; cw * ch * 2],
+            coarse_overlay_dirty: true,
+            ai_side_cursor: 0,
+            last_pocket_event_tick: 0,
+            pocket_wipe_acc_men: 0,
+            pocket_wipe_acc_lat: 0.0,
+            pocket_wipe_acc_lng: 0.0,
+            pocket_wipe_acc_n: 0,
+            continuity_buf: Vec::new(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_country(
+        &mut self,
+        id: u16,
+        side: i8,
+        role: u8,
+        strategy: u8,
+        buff: u8,
+        atk_pct: f32,
+        def_pct: f32,
+        pop: f64,
+        initial_cells: u32,
+    ) {
+        let uid = id as usize;
+        if uid >= self.country_slot.len() {
+            self.country_slot.resize(uid + 64, u16::MAX);
+        }
+        self.grid.ensure_country_capacity(uid);
+        self.grid.country_side[uid] = side;
+        if side >= 0 && (side as usize) + 1 > self.side_count {
+            self.side_count = ((side as usize) + 1).min(MAX_SIDES);
+        }
+
+        let slot = self.country_slot[uid];
+        if slot == u16::MAX {
+            let new_slot = self.countries.len() as u16;
+            self.country_slot[uid] = new_slot;
+            self.countries.push(Country {
+                id,
+                side,
+                active: side >= 0,
+                role,
+                strategy,
+                buff,
+                atk_pct,
+                def_pct,
+                pop,
+                initial_cells,
+                casualties: 0,
+                unit_count: 0,
+                city_count: 0,
+                capital_lost: false,
+                capital_fall_tick: 0,
+                own_city_indices: Vec::new(),
+                spawn_cells: Vec::new(),
+                doctrine: DOCTRINE_UNASSIGNED,
+                industry: 100.0,
+                initial_industry: 0.0,
+                equipment: 0.0,
+                fuel: 100.0,
+                war_support: 75.0,
+                last_casualties: 0,
+            });
+        } else {
+            let c = &mut self.countries[slot as usize];
+            c.side = side;
+            c.active = side >= 0;
+            c.role = role;
+            c.strategy = strategy;
+            c.buff = buff;
+            c.atk_pct = atk_pct;
+            c.def_pct = def_pct;
+            c.pop = pop;
+            if initial_cells > 0 {
+                c.initial_cells = initial_cells;
+            }
+        }
+    }
+
+    pub fn set_country_runtime(
+        &mut self,
+        id: u16,
+        role: u8,
+        strategy: u8,
+        buff: u8,
+        atk_pct: f32,
+        def_pct: f32,
+    ) {
+        let uid = id as usize;
+        if uid < self.country_slot.len() {
+            let slot = self.country_slot[uid];
+            if slot != u16::MAX {
+                let c = &mut self.countries[slot as usize];
+                c.role = role;
+                c.strategy = strategy;
+                c.buff = buff;
+                c.atk_pct = atk_pct;
+                c.def_pct = def_pct;
+            }
+        }
+    }
+
+    pub fn set_hostile(&mut self, a: usize, b: usize, hostile: bool) {
+        if a < MAX_SIDES && b < MAX_SIDES && a != b {
+            let v = if hostile { 1 } else { 0 };
+            self.hostility[a * MAX_SIDES + b] = v;
+            self.hostility[b * MAX_SIDES + a] = v;
+        }
+    }
+
+    #[inline]
+    pub fn are_hostile(&self, a: usize, b: usize) -> bool {
+        a < MAX_SIDES && b < MAX_SIDES && a != b && self.hostility[a * MAX_SIDES + b] != 0
+    }
+
+    pub fn add_city(&mut self, cell: u32, sovereign_id: u16, pop: u32, is_capital: bool) {
+        let idx = cell as usize;
+        if idx >= self.grid.len() {
+            return;
+        }
+        let (lat, lng) = self.grid.cell_center(idx);
+        let coarse_cell = self.grid.fine_to_coarse(idx) as u32;
+        let city_index = self.cities.len() as u32;
+        self.cities.push(City {
+            cell,
+            coarse_cell,
+            lat,
+            lng,
+            sovereign_id,
+            pop,
+            is_capital,
+        });
+        self.city_bits[idx >> 6] |= 1u64 << (idx & 63);
+        let uid = sovereign_id as usize;
+        if uid < self.country_slot.len() {
+            let slot = self.country_slot[uid];
+            if slot != u16::MAX {
+                self.countries[slot as usize]
+                    .own_city_indices
+                    .push(city_index);
+            }
+        }
+    }
+
+    #[inline]
+    fn is_city_cell(&self, idx: usize) -> bool {
+        let word = idx >> 6;
+        word < self.city_bits.len() && (self.city_bits[word] & (1u64 << (idx & 63))) != 0
+    }
+
+    pub fn add_base(&mut self, lat: f32, lng: f32, side: u8) {
+        self.bases.push(Base { lat, lng, side });
+    }
+
+    pub fn set_side_manpower(
+        &mut self,
+        side: usize,
+        total_soldiers: f64,
+        recruitable: f64,
+        soldiers_per_unit: f32,
+    ) {
+        if side < MAX_SIDES {
+            self.side_soldiers[side] = total_soldiers;
+            self.initial_side_soldiers[side] = total_soldiers;
+            self.side_recruitable[side] = recruitable;
+            self.soldiers_per_unit[side] = soldiers_per_unit.max(100.0);
+        }
+    }
+
+    /// Finalize initial setup: compute derived grid counters, coarse grid,
+    /// cached spawn cells, initial flow fields, and initial render buffers.
+    pub fn finalize_init(&mut self) {
+        self.grid.rebuild_derived();
+
+        // Populate initial_cells if unset and collect up to 64 spawn cells per active country
+        for c in &mut self.countries {
+            c.spawn_cells.clear();
+            let uid = c.id as usize;
+            if c.initial_cells == 0 && uid < self.grid.country_sovereign_cells.len() {
+                c.initial_cells = self.grid.country_sovereign_cells[uid].max(1);
+            }
+        }
+
+        // Sample spawn cells across war bbox in a single fast pass
+        let stride = (((self.grid.war_x1 - self.grid.war_x0)
+            * (self.grid.war_y1 - self.grid.war_y0))
+            / 40_000)
+            .max(1);
+        let mut step_counter = 0usize;
+        for y in self.grid.war_y0..self.grid.war_y1 {
+            let row = y * self.grid.width;
+            for x in self.grid.war_x0..self.grid.war_x1 {
+                step_counter += 1;
+                if !step_counter.is_multiple_of(stride) {
+                    continue;
+                }
+                let idx = row + x;
+                if (self.grid.flags[idx] & FLAG_WARZONE) == 0 {
+                    continue;
+                }
+                let cid = self.grid.sovereign[idx] as usize;
+                if cid < self.country_slot.len() {
+                    let slot = self.country_slot[cid];
+                    if slot != u16::MAX {
+                        let c = &mut self.countries[slot as usize];
+                        if c.spawn_cells.len() < 64 {
+                            c.spawn_cells.push(idx as u32);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Attach cities to countries (in case cities were added before countries)
+        for c in &mut self.countries {
+            c.own_city_indices.clear();
+        }
+        for (ci, city) in self.cities.iter().enumerate() {
+            let uid = city.sovereign_id as usize;
+            if uid < self.country_slot.len() {
+                let slot = self.country_slot[uid];
+                if slot != u16::MAX {
+                    self.countries[slot as usize]
+                        .own_city_indices
+                        .push(ci as u32);
+                }
+            }
+        }
+
+        // Assign AI national doctrines & seed the pre-war economy
+        for c in &mut self.countries {
+            Self::seed_doctrine_and_economy(c);
+        }
+        for city in &self.cities {
+            let uid = city.sovereign_id as usize;
+            if uid < self.country_slot.len() {
+                let slot = self.country_slot[uid];
+                if slot != u16::MAX {
+                    self.countries[slot as usize].initial_industry +=
+                        (city.pop as f64).max(50_000.0);
+                }
+            }
+        }
+        // Re-roll starting brigade archetypes to match each nation's doctrine force mix
+        for i in 0..self.units.len() {
+            if (self.units.flags[i] & UNIT_FLAG_ALPENJAGER) != 0 {
+                continue;
+            }
+            let doctrine = self.country_econ(self.units.country[i]).0;
+            if doctrine == DOCTRINE_UNASSIGNED {
+                continue;
+            }
+            let h = (self.units.id[i].wrapping_mul(2_246_822_519) >> 8) & 0xffff;
+            let kind = doctrine_pick_kind(doctrine, h as f32 / 65_535.0);
+            self.units.set_kind(i, kind);
+        }
+
+        self.side_prev_cells = self.grid.side_cells;
+        self.units.rebuild_spatial(&self.grid);
+        self.refresh_cities_and_coarse_units();
+        self.rebuild_all_flow_fields();
+        self.pack_coarse_overlay();
+        self.units.pack_render_buffer(self.nominal_personnel);
+        self.pack_stats();
+    }
+
+    fn rebuild_all_flow_fields(&mut self) {
+        let mountains = (self.config_flags & CFG_MOUNTAINS) != 0;
+        let mut active_mask = 0u8;
+        for s in 0..self.side_count.min(MAX_SIDES) {
+            if self.grid.side_cells[s] > 0 {
+                active_mask |= 1 << s;
+                self.ai.rebuild_flow_field(
+                    &self.grid,
+                    s,
+                    &self.hostility,
+                    &self.city_coarse_scratch,
+                    0,
+                    mountains,
+                );
+            }
+        }
+        self.ai
+            .update_supply_pockets(&self.grid, &self.city_coarse_scratch, active_mask);
+    }
+
+    /// Pick a nation's AI doctrine (stable per country) and seed its pre-war economy.
+    fn seed_doctrine_and_economy(c: &mut Country) {
+        {
+            if c.doctrine == DOCTRINE_UNASSIGNED {
+                let h = ((c.id as u32).wrapping_mul(2_654_435_761) >> 16) % 100;
+                c.doctrine = match c.strategy {
+                    3 => DOCTRINE_DEEP_BATTLE,
+                    4 => DOCTRINE_ATTRITION,
+                    1 => {
+                        if c.pop < 12_000_000.0 {
+                            DOCTRINE_GUERRILLA
+                        } else {
+                            DOCTRINE_ATTRITION
+                        }
+                    }
+                    _ => {
+                        if c.pop > 0.0 && c.pop < 6_000_000.0 {
+                            if h < 50 {
+                                DOCTRINE_GUERRILLA
+                            } else {
+                                DOCTRINE_ATTRITION
+                            }
+                        } else {
+                            let deep_cut = if c.strategy == 2 { 60 } else { 40 };
+                            if h < deep_cut {
+                                DOCTRINE_DEEP_BATTLE
+                            } else if h < deep_cut + 30 {
+                                DOCTRINE_ATTRITION
+                            } else if h < deep_cut + 48 {
+                                DOCTRINE_EXPEDITIONARY
+                            } else {
+                                DOCTRINE_GUERRILLA
+                            }
+                        }
+                    }
+                };
+            }
+            c.war_support = match c.strategy {
+                2 | 3 => 70.0,
+                1 | 4 => 82.0,
+                _ => 76.0,
+            };
+            c.fuel = 100.0;
+            c.industry = 100.0;
+            c.last_casualties = c.casualties;
+            let base_prod = Self::equipment_production(c.pop, 1.0);
+            c.equipment = base_prod * 45.0;
+        }
+    }
+
+    /// Engine state that must survive a JS handoff (God Mode, mid-war edits): the war clock,
+    /// side manpower pools and every nation's casualties and war economy. Maps and units
+    /// travel through the regular handoff; unit archetypes are appended by JS on resume.
+    pub fn export_continuity(&self) -> Vec<f64> {
+        let mut out = Vec::with_capacity(
+            CONTINUITY_HEADER
+                + MAX_SIDES * CONTINUITY_SIDE_FIELDS
+                + 1
+                + self.countries.len() * CONTINUITY_COUNTRY_FIELDS,
+        );
+        out.extend_from_slice(&[
+            CONTINUITY_VERSION,
+            self.tick as f64,
+            self.last_capitulation_tick as f64,
+            self.last_treaty_tick as f64,
+            self.last_pocket_event_tick as f64,
+            MAX_SIDES as f64,
+        ]);
+        for s in 0..MAX_SIDES {
+            out.extend_from_slice(&[
+                self.side_soldiers[s],
+                self.initial_side_soldiers[s],
+                self.side_recruitable[s],
+                self.side_casualties[s],
+                self.side_prev_cells[s] as f64,
+                self.side_war_phase[s] as f64,
+            ]);
+        }
+        out.push(self.countries.len() as f64);
+        for c in &self.countries {
+            out.extend_from_slice(&[
+                c.id as f64,
+                c.side as f64,
+                if c.active { 1.0 } else { 0.0 },
+                c.casualties as f64,
+                if c.capital_lost { 1.0 } else { 0.0 },
+                c.capital_fall_tick as f64,
+                c.doctrine as f64,
+                c.industry as f64,
+                c.initial_industry,
+                c.equipment as f64,
+                c.fuel as f64,
+                c.war_support as f64,
+                c.last_casualties as f64,
+                c.initial_cells as f64,
+            ]);
+        }
+        out
+    }
+
+    /// Restore `export_continuity` output after `finalize_init` of a resumed war. Optional
+    /// trailing data `[unit_count, kind...]` restores unit archetypes in spawn order (a kind
+    /// above 3 keeps the doctrine roll, e.g. for units added during the edit). Side membership
+    /// comes from the new payload, so edits made during the handoff win. Returns false on a
+    /// malformed buffer, leaving the fresh state untouched.
+    pub fn import_continuity(&mut self, data: &[f64]) -> bool {
+        if data.len() < CONTINUITY_HEADER || data[0] != CONTINUITY_VERSION {
+            return false;
+        }
+        let sides = data[5] as usize;
+        let mut at = CONTINUITY_HEADER;
+        let sides_end = at + sides * CONTINUITY_SIDE_FIELDS;
+        if data.len() <= sides_end {
+            return false;
+        }
+        let countries = data[sides_end] as usize;
+        let countries_end = sides_end + 1 + countries * CONTINUITY_COUNTRY_FIELDS;
+        if data.len() < countries_end {
+            return false;
+        }
+        self.tick = data[1] as u32;
+        self.last_capitulation_tick = data[2] as u32;
+        self.last_treaty_tick = data[3] as u32;
+        self.last_pocket_event_tick = data[4] as u32;
+        for s in 0..sides.min(MAX_SIDES) {
+            let f = &data[at..at + CONTINUITY_SIDE_FIELDS];
+            self.side_soldiers[s] = f[0];
+            self.initial_side_soldiers[s] = f[1];
+            self.side_recruitable[s] = f[2];
+            self.side_casualties[s] = f[3];
+            self.side_prev_cells[s] = f[4] as u32;
+            self.side_war_phase[s] = f[5] as u8;
+            at += CONTINUITY_SIDE_FIELDS;
+        }
+        at = sides_end + 1;
+        for _ in 0..countries {
+            let f = &data[at..at + CONTINUITY_COUNTRY_FIELDS];
+            at += CONTINUITY_COUNTRY_FIELDS;
+            let uid = f[0] as usize;
+            if uid == 0 || uid >= self.country_slot.len() {
+                continue;
+            }
+            let slot = self.country_slot[uid];
+            if slot == u16::MAX {
+                continue; // capitulated earlier or removed during the edit
+            }
+            let c = &mut self.countries[slot as usize];
+            c.casualties = f[3] as u64;
+            c.capital_lost = f[4] != 0.0;
+            c.capital_fall_tick = f[5] as u32;
+            c.doctrine = f[6] as u8;
+            c.industry = f[7] as f32;
+            c.initial_industry = f[8];
+            c.equipment = f[9] as f32;
+            c.fuel = f[10] as f32;
+            c.war_support = f[11] as f32;
+            c.last_casualties = f[12] as u64;
+            if f[13] > 0.0 {
+                c.initial_cells = f[13] as u32;
+            }
+        }
+        if data.len() > countries_end && data[countries_end] as usize == self.units.len() {
+            let units = data[countries_end] as usize;
+            let kinds = &data[countries_end + 1..];
+            for (i, &k) in kinds.iter().take(units).enumerate() {
+                if i < self.units.len() && (0.0..=3.0).contains(&k) {
+                    self.units.set_kind(i, k as u8);
+                }
+            }
+        }
+        self.refresh_cities_and_coarse_units();
+        self.units.pack_render_buffer(self.nominal_personnel);
+        self.pack_stats();
+        true
+    }
+
+    /// A neutral nation enters the running war on `side` (AI intervention). Its land joins the
+    /// war zone, it brings `manpower` reserves and musters a first wave of brigades at once.
+    /// Returns the number of brigades mustered; 0 when it cannot join.
+    pub fn join_war(&mut self, id: u16, side: usize, pop: f64, manpower: f64) -> u32 {
+        if id == 0 || side >= MAX_SIDES || self.war_over {
+            return 0;
+        }
+        let uid = id as usize;
+        if uid < self.country_slot.len() {
+            let slot = self.country_slot[uid];
+            if slot != u16::MAX && self.countries[slot as usize].side >= 0 {
+                return 0; // already fighting
+            }
+            if slot != u16::MAX && !self.countries[slot as usize].active {
+                return 0; // capitulated earlier this war
+            }
+        }
+        self.set_country(id, side as i8, 0, 0, 0, 0.0, 0.0, pop.max(0.0), 0);
+        self.grid.rebuild_derived();
+        let slot = self.country_slot[uid] as usize;
+        let cells = self.grid.country_sovereign_cells[uid];
+        if cells == 0 {
+            self.countries[slot].active = false;
+            self.countries[slot].side = -1;
+            self.grid.country_side[uid] = -1;
+            self.grid.rebuild_derived();
+            return 0;
+        }
+        self.countries[slot].initial_cells = cells;
+
+        // Spawn cells across its territory (one strided pass over the war bbox).
+        let area = (self.grid.war_x1 - self.grid.war_x0) * (self.grid.war_y1 - self.grid.war_y0);
+        let stride = (area / 40_000).max(1);
+        let mut spawn_cells = Vec::new();
+        let mut step = 0usize;
+        'scan: for y in self.grid.war_y0..self.grid.war_y1 {
+            let row = y * self.grid.width;
+            for x in self.grid.war_x0..self.grid.war_x1 {
+                step += 1;
+                if !step.is_multiple_of(stride) {
+                    continue;
+                }
+                let idx = row + x;
+                if self.grid.sovereign[idx] == id && self.grid.owner[idx] == id {
+                    spawn_cells.push(idx as u32);
+                    if spawn_cells.len() >= 64 {
+                        break 'scan;
+                    }
+                }
+            }
+        }
+        let mut own_cities = Vec::new();
+        let mut industry = 0.0f64;
+        for (ci, city) in self.cities.iter().enumerate() {
+            if city.sovereign_id == id {
+                own_cities.push(ci as u32);
+                industry += (city.pop as f64).max(50_000.0);
+            }
+        }
+        {
+            let c = &mut self.countries[slot];
+            c.spawn_cells = spawn_cells;
+            c.own_city_indices = own_cities;
+            c.initial_industry = industry;
+            c.capital_lost = false;
+            c.capital_fall_tick = 0;
+            Self::seed_doctrine_and_economy(c);
+        }
+
+        let manpower = manpower.max(0.0);
+        self.side_recruitable[side] += manpower;
+        self.side_soldiers[side] += manpower;
+        self.initial_side_soldiers[side] += manpower;
+
+        // First wave: half the volunteers take the field immediately.
+        let spu = self.soldiers_per_unit[side].max(self.nominal_personnel);
+        let room = self
+            .max_units_per_side
+            .saturating_sub(self.side_unit_counts[side]);
+        let wave = (((manpower * 0.5) / spu as f64) as u32)
+            .clamp(3, 48)
+            .min(room);
+        let mut positions: Vec<usize> = Vec::new();
+        for &ci in &self.countries[slot].own_city_indices {
+            let cell = self.cities[ci as usize].cell as usize;
+            if self.grid.owner[cell] == id {
+                positions.push(cell);
+            }
+        }
+        positions.extend(self.countries[slot].spawn_cells.iter().map(|&c| c as usize));
+        let doctrine = self.countries[slot].doctrine;
+        let mut mustered = 0u32;
+        if !positions.is_empty() {
+            for k in 0..wave {
+                if self.side_recruitable[side] < spu as f64 {
+                    break;
+                }
+                let cell = positions[(k as usize * 7) % positions.len()];
+                let (lat, lng) = self.grid.cell_center(cell);
+                let mut kind = doctrine_pick_kind(doctrine, self.rng.next_f32());
+                if self.countries[slot].equipment < equipment_cost(kind) {
+                    kind = UNIT_KIND_INFANTRY;
+                }
+                self.countries[slot].equipment =
+                    (self.countries[slot].equipment - equipment_cost(kind)).max(0.0);
+                let personnel = spu.round() as u32;
+                self.units.spawn_with_kind(
+                    lat,
+                    lng,
+                    id,
+                    side as u8,
+                    kind,
+                    personnel,
+                    self.nominal_personnel,
+                    self.unit_base_health,
+                    false,
+                    60,
+                );
+                self.side_recruitable[side] =
+                    (self.side_recruitable[side] - personnel as f64).max(0.0);
+                self.side_unit_counts[side] += 1;
+                self.countries[slot].unit_count += 1;
+                mustered += 1;
+            }
+        }
+
+        self.side_prev_cells = self.grid.side_cells;
+        self.units.rebuild_spatial(&self.grid);
+        self.refresh_cities_and_coarse_units();
+        self.rebuild_all_flow_fields();
+        mustered
+    }
+
+    /// Pack coarse Supply (R) and log-scaled Casualty Heat (G) into `coarse_overlay` (`RG8`).
+    pub fn pack_coarse_overlay(&mut self) {
+        let cw = self.grid.cw;
+        let ln_max = 45_000.0f32.ln();
+        for cy in self.grid.cwar_y0..self.grid.cwar_y1 {
+            let row = cy * cw;
+            for cx in self.grid.cwar_x0..self.grid.cwar_x1 {
+                let cc = row + cx;
+                let out = cc * 2;
+                if self.grid.coarse_war_count[cc] == 0 {
+                    self.coarse_overlay[out] = 0;
+                    self.coarse_overlay[out + 1] = 0;
+                    continue;
+                }
+                let supply_r = if self.ai.coarse_supplied[cc] == 0 {
+                    255u8 // cut off / encircled pocket
+                } else {
+                    let dist = self.ai.coarse_supply_dist[cc].min(24) as u16;
+                    (240u16.saturating_sub(dist * 9)).max(24) as u8
+                };
+                let cas = self.coarse_casualties[cc];
+                let cas_g = if cas == 0 {
+                    0u8
+                } else {
+                    let norm = ((cas as f32 + 1.0).ln() / ln_max).clamp(0.0, 1.0);
+                    (norm * 255.0).round() as u8
+                };
+                self.coarse_overlay[out] = supply_r;
+                self.coarse_overlay[out + 1] = cas_g;
+            }
+        }
+        self.coarse_overlay_dirty = true;
+    }
+
+    fn refresh_cities_and_coarse_units(&mut self) {
+        self.side_city_counts.fill(0);
+        for c in &mut self.countries {
+            c.city_count = 0;
+            c.capital_lost = false;
+        }
+        self.city_coarse_scratch.clear();
+        for city in &self.cities {
+            let idx = city.cell as usize;
+            let holder_country = self.grid.owner[idx];
+            let holder_side = self.grid.side_of_country(holder_country);
+            if holder_side >= 0 && (holder_side as usize) < MAX_SIDES {
+                self.side_city_counts[holder_side as usize] += 1;
+                let h_uid = holder_country as usize;
+                if h_uid < self.country_slot.len() {
+                    let slot = self.country_slot[h_uid];
+                    if slot != u16::MAX {
+                        self.countries[slot as usize].city_count += 1;
+                    }
+                }
+            }
+            if city.is_capital {
+                let sov_uid = city.sovereign_id as usize;
+                if sov_uid < self.country_slot.len() {
+                    let slot = self.country_slot[sov_uid];
+                    if slot != u16::MAX {
+                        let c_active = self.countries[slot as usize].active;
+                        let c_side = self.countries[slot as usize].side;
+                        if c_active
+                            && holder_side >= 0
+                            && self.are_hostile(c_side as usize, holder_side as usize)
+                        {
+                            let c = &mut self.countries[slot as usize];
+                            if c.capital_fall_tick == 0 {
+                                c.capital_fall_tick = self.tick.max(1);
+                                if self.tick > 0 {
+                                    self.events.extend_from_slice(&[
+                                        EVENT_CAPITAL_FALLEN,
+                                        city.sovereign_id as i32,
+                                        holder_country as i32,
+                                        holder_side as i32,
+                                    ]);
+                                }
+                            }
+                            c.capital_lost = true;
+                        }
+                    }
+                }
+            }
+            self.city_coarse_scratch
+                .push((city.coarse_cell, holder_side, city.is_capital));
+        }
+        self.ai
+            .count_coarse_units(&self.grid, &self.units.cell_idx, &self.units.side);
+    }
+
+    #[inline]
+    fn slot_of(&self, country_id: u16) -> Option<usize> {
+        let uid = country_id as usize;
+        if uid >= self.country_slot.len() {
+            return None;
+        }
+        let slot = self.country_slot[uid];
+        if slot == u16::MAX {
+            None
+        } else {
+            Some(slot as usize)
+        }
+    }
+
+    /// `(doctrine, fuel 0..100, war_support 0..100)` for a country (neutral defaults if unknown).
+    #[inline]
+    fn country_econ(&self, country_id: u16) -> (u8, f32, f32) {
+        match self.slot_of(country_id) {
+            Some(s) => {
+                let c = &self.countries[s];
+                (c.doctrine, c.fuel, c.war_support)
+            }
+            None => (DOCTRINE_UNASSIGNED, 100.0, 75.0),
+        }
+    }
+
+    /// Equipment points produced per economy tick (~1 sim-second) at `industry_frac` capacity.
+    #[inline]
+    fn equipment_production(pop: f64, industry_frac: f32) -> f32 {
+        ((pop / 1_000_000.0).max(0.25).sqrt() as f32) * 0.55 * industry_frac.max(0.0)
+    }
+
+    #[inline]
+    fn country_modifiers(&self, country_id: u16) -> (f32, f32, f32, bool) {
+        let uid = country_id as usize;
+        if uid >= self.country_slot.len() {
+            return (1.0, 1.0, 1.0, false);
+        }
+        let slot = self.country_slot[uid];
+        if slot == u16::MAX {
+            return (1.0, 1.0, 1.0, false);
+        }
+        let c = &self.countries[slot as usize];
+        let (mut dealt, mut taken, mut speed) = match c.buff {
+            1 => (2.5, 0.6, 1.3),
+            2 => (10.0, 0.2, 1.8),
+            3 => (40.0, 0.015, 2.2),
+            4 => (0.7, 1.4, 0.7),
+            5 => (0.4, 2.5, 0.7),
+            _ => (1.0, 1.0, 1.0),
+        };
+        let atk = 1.0 + c.atk_pct * 0.01;
+        let def = 1.0 + c.def_pct * 0.01;
+        if atk > 0.01 {
+            dealt *= atk;
+        }
+        if def > 0.01 {
+            taken /= def;
+        }
+        if c.capital_lost {
+            dealt *= 0.8;
+            taken *= 1.15;
+            speed *= 0.9;
+            // Short shock right after capital falls (~300 ticks = 10s at 30 Hz)
+            let since = self.tick.saturating_sub(c.capital_fall_tick);
+            if since < 300 {
+                let shock = 1.0 - (since as f32 / 300.0);
+                dealt *= 1.0 - 0.35 * shock;
+                taken *= 1.0 + 0.35 * shock;
+                speed *= 1.0 - 0.15 * shock;
+            }
+        }
+        let is_super = c.buff == 1 || c.buff == 2 || c.buff == 3;
+        (dealt, taken, speed, is_super)
+    }
+
+    #[inline]
+    fn apply_damage(&mut self, idx: usize, damage: f32, attacker_country: u16) {
+        if damage <= 0.0 || (self.units.flags[idx] & UNIT_FLAG_DEAD) != 0 {
+            return;
+        }
+        let prev_health = self.units.health[idx];
+        if prev_health <= 0.0 {
+            self.units.flags[idx] |= UNIT_FLAG_DEAD;
+            return;
+        }
+        let eff = damage.min(prev_health);
+        let next_health = (prev_health - eff).max(0.0);
+        let max_h = self.units.max_health[idx].max(1.0);
+        let prev_p = self.units.personnel[idx];
+        let cap = self.units.personnel_cap[idx].max(prev_p);
+        let next_p = ((cap as f32) * (next_health / max_h)).round().max(0.0) as u32;
+        let next_p = next_p.min(prev_p);
+        let loss = prev_p - next_p;
+
+        self.units.health[idx] = next_health;
+        self.units.personnel[idx] = next_p;
+        if next_health <= 0.0 || next_p == 0 {
+            self.units.flags[idx] |= UNIT_FLAG_DEAD;
+        }
+
+        if loss > 0 {
+            let side = self.units.side[idx] as usize;
+            if side < MAX_SIDES {
+                self.side_casualties[side] += loss as f64;
+                self.side_soldiers[side] = (self.side_soldiers[side] - loss as f64).max(0.0);
+            }
+            let victim_cid = self.units.country[idx] as usize;
+            if victim_cid < self.country_slot.len() {
+                let slot = self.country_slot[victim_cid];
+                if slot != u16::MAX {
+                    self.countries[slot as usize].casualties += loss as u64;
+                }
+            }
+            let cidx = self.units.cell_idx[idx];
+            if cidx >= 0 {
+                let cc = self.grid.fine_to_coarse(cidx as usize);
+                if cc < self.coarse_casualties.len() {
+                    self.coarse_casualties[cc] = self.coarse_casualties[cc].saturating_add(loss);
+                }
+            }
+            let _ = attacker_country;
+        }
+    }
+
+    /// Run `count` logical simulation ticks (15 Hz at 1x speed).
+    pub fn step_ticks(&mut self, count: u32) -> usize {
+        self.events.clear();
+        for _ in 0..count {
+            if self.war_over {
+                break;
+            }
+            self.step_one();
+        }
+        self.units.pack_render_buffer(self.nominal_personnel);
+        self.pack_bombs_and_explosions();
+        self.pack_stats();
+        self.events.len() / 4
+    }
+
+    fn step_one(&mut self) {
+        self.tick += 1;
+        let mountains = (self.config_flags & CFG_MOUNTAINS) != 0;
+        let in_grace = self.tick < self.war_grace_ticks;
+
+        // 1. Rebuild flat counting-sort spatial grid & cache cell indices
+        self.units.rebuild_spatial(&self.grid);
+
+        // Count active units per side & country in one linear pass
+        self.side_unit_counts.fill(0);
+        for c in &mut self.countries {
+            c.unit_count = 0;
+        }
+        let n_units = self.units.len();
+        for i in 0..n_units {
+            let s = self.units.side[i] as usize;
+            if s < MAX_SIDES {
+                self.side_unit_counts[s] += 1;
+            }
+            let cid = self.units.country[i] as usize;
+            if cid < self.country_slot.len() {
+                let slot = self.country_slot[cid];
+                if slot != u16::MAX {
+                    self.countries[slot as usize].unit_count += 1;
+                }
+            }
+        }
+
+        // 2. Staggered coarse-grid AI flow field & supply pocket updates
+        let refresh_ai = self.tick.is_multiple_of(8);
+        let refresh_supply = self.tick.is_multiple_of(30);
+        if refresh_ai || refresh_supply {
+            self.refresh_cities_and_coarse_units();
+        }
+        if refresh_supply {
+            let mut active_mask = 0u8;
+            for s in 0..self.side_count.min(MAX_SIDES) {
+                if self.grid.side_cells[s] > 0 && self.side_unit_counts[s] > 0 {
+                    active_mask |= 1 << s;
+                }
+            }
+            self.ai
+                .update_supply_pockets(&self.grid, &self.city_coarse_scratch, active_mask);
+            self.pack_coarse_overlay();
+        }
+        if refresh_ai && self.side_count > 0 {
+            // Rebuild one active side's flow field per 4 ticks (all sides updated smoothly)
+            let sc = self.side_count.min(MAX_SIDES);
+            let mut active_mask = 0u8;
+            for s in 0..sc {
+                if self.grid.side_cells[s] > 0 && self.side_unit_counts[s] > 0 {
+                    active_mask |= 1 << s;
+                }
+            }
+            for offset in 0..sc {
+                let s = (self.ai_side_cursor + offset) % sc;
+                if (active_mask & (1 << s)) != 0 {
+                    self.ai.rebuild_flow_field(
+                        &self.grid,
+                        s,
+                        &self.hostility,
+                        &self.city_coarse_scratch,
+                        self.tick,
+                        mountains,
+                    );
+                    self.ai_side_cursor = (s + 1) % sc;
+                    break;
+                }
+            }
+            self.ai.pack_render_plans(active_mask);
+        }
+
+        // 3. Unit combat, separation, movement & capture (single cache-friendly pass)
+        self.units.render_battles.clear();
+        let base_speed = 0.003 * STEP_SCALE;
+        let naval_speed = 0.025 * STEP_SCALE;
+        // Realistic brigade combat lethality: Organization breaks first (creating HOI4-style
+        // retreats & encirclements), while manpower attrition unfolds over weeks/months.
+        let combat_base = 0.7 * STEP_SCALE * 0.14;
+        let engage_r_sq = 0.30f32 * 0.30;
+        let detect_r_sq = 0.85f32 * 0.85;
+        let repulse_r_sq = 0.24f32 * 0.24;
+        let capture_radius_cells: isize = ((0.35 / self.grid.res).round() as isize).clamp(1, 4);
+
+        for i in 0..n_units {
+            if (self.units.flags[i] & UNIT_FLAG_DEAD) != 0 {
+                continue;
+            }
+            if self.units.deploy_ticks[i] > 0 {
+                self.units.deploy_ticks[i] -= 1;
+                continue;
+            }
+            if self.units.victory_boost[i] > 0 {
+                self.units.victory_boost[i] -= 1;
+            }
+
+            let lat = self.units.lat[i];
+            let lng = self.units.lng[i];
+            let side = self.units.side[i] as usize;
+            if side >= MAX_SIDES {
+                continue;
+            }
+            let country = self.units.country[i];
+            let kind = self.units.kind[i];
+            let cidx = self.units.cell_idx[i];
+            let at_sea = (self.units.flags[i] & UNIT_FLAG_AT_SEA) != 0;
+            let is_alpen = (self.units.flags[i] & UNIT_FLAG_ALPENJAGER) != 0;
+
+            let (mut dealt_mult, mut taken_mult, mut speed_mult, is_super) =
+                self.country_modifiers(country);
+
+            // Combined-arms archetype modifiers (Infantry, Armor, Artillery, Amphibious)
+            match kind {
+                UNIT_KIND_ARMOR => {
+                    speed_mult *= 1.42;
+                    dealt_mult *= 1.38;
+                }
+                UNIT_KIND_ARTILLERY => {
+                    speed_mult *= 0.80;
+                    dealt_mult *= 1.18;
+                    taken_mult *= 1.15;
+                }
+                UNIT_KIND_AMPHIBIOUS => {
+                    speed_mult *= 1.06;
+                    dealt_mult *= 1.14;
+                }
+                _ => {
+                    // Infantry line-holding resilience
+                    taken_mult *= 0.92;
+                }
+            }
+
+            if self.units.victory_boost[i] > 0 {
+                dealt_mult *= 1.35;
+                speed_mult *= 1.25;
+            }
+
+            let mtn = if mountains && !at_sea && cidx >= 0 {
+                self.grid.mountain_intensity(cidx as usize)
+            } else {
+                0.0
+            };
+            if mtn > 0.0 {
+                let mtn_speed_pen = if kind == UNIT_KIND_ARMOR { 0.78 } else { 0.58 };
+                speed_mult *= (1.0 - mtn_speed_pen * mtn).max(0.18);
+                dealt_mult *= 1.0 - (if kind == UNIT_KIND_ARMOR { 0.45 } else { 0.30 }) * mtn;
+                taken_mult *= 1.0
+                    - (if kind == UNIT_KIND_INFANTRY {
+                        0.42
+                    } else {
+                        0.30
+                    }) * mtn;
+            }
+            if is_alpen {
+                if mtn > 0.0 {
+                    speed_mult *= 1.4;
+                }
+                dealt_mult *= 1.12;
+                taken_mult *= 1.0 / 1.12;
+            }
+            let on_river = !at_sea && cidx >= 0 && self.grid.is_river(cidx as usize);
+            let cell_side = if cidx >= 0 {
+                self.grid.side_at(cidx as usize)
+            } else {
+                -1
+            };
+            let on_friendly_land = !at_sea && cell_side == side as i8;
+            if on_river && kind != UNIT_KIND_AMPHIBIOUS {
+                if on_friendly_land {
+                    taken_mult *= 0.65;
+                } else {
+                    speed_mult *= if kind == UNIT_KIND_ARMOR { 0.58 } else { 0.68 };
+                }
+            }
+            let on_city = !at_sea && cidx >= 0 && self.is_city_cell(cidx as usize);
+            if on_city && on_friendly_land {
+                taken_mult *= if kind == UNIT_KIND_INFANTRY {
+                    0.66
+                } else {
+                    0.74
+                };
+            }
+
+            // Seasonal weather effects (winter frost & Rasputitsa mud seasons)
+            if !at_sea && lat.abs() > 43.0 {
+                let hemi_day = if lat >= 0.0 {
+                    self.day_of_year
+                } else {
+                    (self.day_of_year + 182) % 366
+                };
+                let is_winter = !(75..=320).contains(&hemi_day);
+                let is_mud = (75..=120).contains(&hemi_day) || (280..=320).contains(&hemi_day);
+                if is_winter {
+                    speed_mult *= if kind == UNIT_KIND_ARMOR { 0.84 } else { 0.90 };
+                } else if is_mud && lat.abs() < 64.0 {
+                    speed_mult *= if kind == UNIT_KIND_ARMOR { 0.78 } else { 0.92 };
+                }
+            }
+
+            // National doctrine, fuel logistics & war support modifiers
+            let (doctrine, fuel, war_support) = self.country_econ(country);
+            match doctrine {
+                DOCTRINE_DEEP_BATTLE => {
+                    if kind == UNIT_KIND_ARMOR {
+                        speed_mult *= 1.12;
+                        dealt_mult *= 1.10;
+                    }
+                }
+                DOCTRINE_ATTRITION => {
+                    if on_friendly_land {
+                        taken_mult *= 0.84;
+                    }
+                    if kind == UNIT_KIND_ARTILLERY {
+                        dealt_mult *= 1.18;
+                    }
+                    speed_mult *= 0.93;
+                }
+                DOCTRINE_EXPEDITIONARY => {
+                    if kind == UNIT_KIND_AMPHIBIOUS {
+                        dealt_mult *= 1.16;
+                        speed_mult *= 1.10;
+                    }
+                }
+                DOCTRINE_GUERRILLA if on_friendly_land => {
+                    taken_mult *= 0.86;
+                    dealt_mult *= 1.06;
+                }
+                _ => {}
+            }
+            if kind == UNIT_KIND_ARMOR && fuel < 25.0 {
+                let f = (fuel / 25.0).clamp(0.0, 1.0);
+                speed_mult *= 0.55 + 0.45 * f;
+                dealt_mult *= 0.80 + 0.20 * f;
+            }
+            let ws_org_mult = 0.55 + 0.45 * (war_support / 100.0).clamp(0.0, 1.0);
+
+            // Coarse supply hub distance & pocket encirclement check
+            let mut encircled = false;
+            let mut supply_dist: u8 = 0;
+            if !at_sea && !is_super && cidx >= 0 {
+                let cc = self.grid.fine_to_coarse(cidx as usize);
+                if cc < self.ai.coarse_supplied.len() {
+                    if self.grid.coarse_side[cc] != side as i8 {
+                        // Advancing through enemy-held ground: supply runs from the nearest
+                        // friendly line, never from the enemy's own (possibly cut-off) network.
+                        supply_dist = 10;
+                    } else if self.ai.coarse_supplied[cc] == 0 {
+                        encircled = true;
+                        supply_dist = 255;
+                    } else {
+                        supply_dist = self.ai.coarse_supply_dist[cc];
+                    }
+                }
+            }
+            if encircled {
+                self.units.flags[i] |= UNIT_FLAG_ENCIRCLED;
+                self.units.encircled_ticks[i] = self.units.encircled_ticks[i].saturating_add(1);
+                self.units.org[i] = (self.units.org[i] - 0.72).max(0.0);
+                let et = self.units.encircled_ticks[i];
+                dealt_mult *= 0.35;
+                taken_mult *= 2.4;
+                if et > 24 {
+                    let guerrilla_mult = if doctrine == DOCTRINE_GUERRILLA {
+                        0.5
+                    } else {
+                        1.0
+                    };
+                    let attr = (0.38 * STEP_SCALE)
+                        * (1.0 + (et as f32) * 0.008)
+                        * taken_mult
+                        * guerrilla_mult;
+                    let pre_men = self.units.personnel[i];
+                    self.apply_damage(i, attr, 0);
+                    if (self.units.flags[i] & UNIT_FLAG_DEAD) != 0 {
+                        self.pocket_wipe_acc_men = self.pocket_wipe_acc_men.saturating_add(pre_men);
+                        self.pocket_wipe_acc_lat += lat;
+                        self.pocket_wipe_acc_lng += lng;
+                        self.pocket_wipe_acc_n += 1;
+                        continue;
+                    }
+                }
+                let (surrender_et, broken_et): (u16, u16) = if doctrine == DOCTRINE_GUERRILLA {
+                    (960, 240)
+                } else {
+                    (480, 90)
+                };
+                if (et >= surrender_et || (self.units.org[i] <= 0.1 && et >= broken_et))
+                    && !in_grace
+                {
+                    // Mass surrender in sealed pocket!
+                    let captured_men = self.units.personnel[i];
+                    let rem = self.units.health[i];
+                    self.apply_damage(i, rem + 1.0, 0);
+                    self.pocket_wipe_acc_men =
+                        self.pocket_wipe_acc_men.saturating_add(captured_men);
+                    self.pocket_wipe_acc_lat += lat;
+                    self.pocket_wipe_acc_lng += lng;
+                    self.pocket_wipe_acc_n += 1;
+                    continue;
+                }
+            } else {
+                self.units.flags[i] &= !UNIT_FLAG_ENCIRCLED;
+                self.units.encircled_ticks[i] = 0;
+                // Overstretched logistics (>14 coarse hops from city/hub) slows tempo slightly
+                if supply_dist > 14 {
+                    let stretch = ((supply_dist - 14) as f32 * 0.025).min(0.28);
+                    speed_mult *= 1.0 - stretch;
+                    dealt_mult *= 1.0 - stretch * 0.7;
+                }
+                // Recover Organization when out of combat and supplied
+                if self.tick.saturating_sub(self.units.last_combat_tick[i]) > 4 {
+                    let mut rec = 0.82 * (1.0 - (supply_dist.min(24) as f32) * 0.024) * ws_org_mult;
+                    if doctrine == DOCTRINE_GUERRILLA && on_friendly_land {
+                        rec *= 1.3;
+                    }
+                    self.units.org[i] = (self.units.org[i] + rec).min(100.0);
+                }
+            }
+            // Low Organization directly degrades fighting power & tempo (HOI4 style!)
+            let org_ratio = self.units.org[i] / 100.0;
+            let org_factor = 0.35 + 0.65 * org_ratio;
+            dealt_mult *= org_factor;
+            if self.units.org[i] < 15.0 {
+                speed_mult *= 0.70;
+            }
+
+            let unit_engage_r_sq = if kind == UNIT_KIND_ARTILLERY {
+                0.56f32 * 0.56
+            } else {
+                engage_r_sq
+            };
+
+            // Scan 3x3 spatial buckets for nearest enemy, proximity combat, and ally separation
+            let (sx, sy) = Units::spatial_coords(lat, lng);
+            let mut nearest_enemy: i32 = -1;
+            let mut nearest_enemy_dsq = detect_r_sq;
+            let mut rep_lat = 0.0f32;
+            let mut rep_lng = 0.0f32;
+            let mut ally_checks = 0u8;
+            let mut enemy_in_engage = false;
+            let mut enemy_in_melee = false;
+            let melee_r_sq = 0.16f32 * 0.16;
+
+            for dy in -1isize..=1 {
+                let ny = sy as isize + dy;
+                if ny < 0 || ny >= SPATIAL_H as isize {
+                    continue;
+                }
+                for dx in -1isize..=1 {
+                    let nx = ((sx as isize + dx).rem_euclid(SPATIAL_W as isize)) as usize;
+                    let mut cur = self.units.cell_head[ny as usize * SPATIAL_W + nx];
+                    while cur >= 0 {
+                        let j = cur as usize;
+                        cur = self.units.unit_next[j];
+                        if j == i || (self.units.flags[j] & UNIT_FLAG_DEAD) != 0 {
+                            continue;
+                        }
+                        let other_side = self.units.side[j] as usize;
+                        let dlat = self.units.lat[j] - lat;
+                        let dlng = wrap_lng_delta(self.units.lng[j] - lng);
+                        let dsq = dlat * dlat + dlng * dlng;
+
+                        if other_side == side {
+                            if ally_checks < 10 && dsq < repulse_r_sq && dsq > 1e-6 {
+                                ally_checks += 1;
+                                let inv_d = 1.0 / dsq.sqrt();
+                                rep_lat -= dlat * inv_d;
+                                rep_lng -= dlng * inv_d;
+                            }
+                            continue;
+                        }
+
+                        if !self.are_hostile(side, other_side) {
+                            continue;
+                        }
+
+                        if dsq < nearest_enemy_dsq {
+                            nearest_enemy_dsq = dsq;
+                            nearest_enemy = j as i32;
+                        }
+
+                        // Mutual proximity combat (Artillery fires from standoff range; melee engages close)
+                        let pair_engage_r_sq = if self.units.kind[j] == UNIT_KIND_ARTILLERY {
+                            unit_engage_r_sq.max(0.56f32 * 0.56)
+                        } else {
+                            unit_engage_r_sq
+                        };
+                        if dsq < pair_engage_r_sq {
+                            enemy_in_engage = true;
+                            if dsq < melee_r_sq && self.units.org[j] >= 12.0 {
+                                enemy_in_melee = true;
+                            }
+                            if i < j {
+                                let dist = dsq.sqrt();
+                                let max_r = pair_engage_r_sq.sqrt();
+                                let falloff = (1.0 - dist / max_r).max(0.18);
+                                let (e_dealt, e_taken, _, _) =
+                                    self.country_modifiers(self.units.country[j]);
+                                let str_i = (self.units.personnel[i] as f32
+                                    / self.nominal_personnel)
+                                    .clamp(0.25, 6.0);
+                                let str_j = (self.units.personnel[j] as f32
+                                    / self.nominal_personnel)
+                                    .clamp(0.25, 6.0);
+
+                                // Standoff artillery deals fire-support without taking melee return fire
+                                let i_is_arty = kind == UNIT_KIND_ARTILLERY;
+                                let j_is_arty = self.units.kind[j] == UNIT_KIND_ARTILLERY;
+                                let i_retaliation =
+                                    if dist > 0.32 && !i_is_arty { 0.25 } else { 1.0 };
+                                let j_retaliation =
+                                    if dist > 0.32 && !j_is_arty { 0.25 } else { 1.0 };
+
+                                let dmg_to_j = combat_base
+                                    * falloff
+                                    * dealt_mult
+                                    * e_taken
+                                    * str_i.sqrt()
+                                    * i_retaliation;
+                                let dmg_to_i = combat_base
+                                    * falloff
+                                    * e_dealt
+                                    * taken_mult
+                                    * str_j.sqrt()
+                                    * j_retaliation;
+
+                                // Armor & Artillery inflict extra Organization shock
+                                let org_shock_j = if kind == UNIT_KIND_ARMOR || i_is_arty {
+                                    2.2
+                                } else {
+                                    1.4
+                                };
+                                let org_shock_i =
+                                    if self.units.kind[j] == UNIT_KIND_ARMOR || j_is_arty {
+                                        2.2
+                                    } else {
+                                        1.4
+                                    };
+                                self.units.org[j] =
+                                    (self.units.org[j] - org_shock_j * falloff).max(0.0);
+                                self.units.org[i] =
+                                    (self.units.org[i] - org_shock_i * falloff).max(0.0);
+
+                                let c_j = self.units.country[j];
+                                let pre_j_men = self.units.personnel[j];
+                                let pre_i_men = self.units.personnel[i];
+                                self.apply_damage(j, dmg_to_j, country);
+                                self.apply_damage(i, dmg_to_i, c_j);
+
+                                if (self.units.flags[j] & UNIT_FLAG_DEAD) != 0
+                                    && (self.units.flags[j] & UNIT_FLAG_ENCIRCLED) != 0
+                                {
+                                    self.pocket_wipe_acc_men =
+                                        self.pocket_wipe_acc_men.saturating_add(pre_j_men);
+                                    self.pocket_wipe_acc_lat += self.units.lat[j];
+                                    self.pocket_wipe_acc_lng += self.units.lng[j];
+                                    self.pocket_wipe_acc_n += 1;
+                                }
+                                if (self.units.flags[i] & UNIT_FLAG_DEAD) != 0 && encircled {
+                                    self.pocket_wipe_acc_men =
+                                        self.pocket_wipe_acc_men.saturating_add(pre_i_men);
+                                    self.pocket_wipe_acc_lat += lat;
+                                    self.pocket_wipe_acc_lng += lng;
+                                    self.pocket_wipe_acc_n += 1;
+                                }
+
+                                self.units.flags[i] |= UNIT_FLAG_IN_BATTLE;
+                                self.units.flags[j] |= UNIT_FLAG_IN_BATTLE;
+                                self.units.last_combat_tick[i] = self.tick;
+                                self.units.last_combat_tick[j] = self.tick;
+
+                                if (self.units.flags[j] & UNIT_FLAG_DEAD) != 0 {
+                                    self.units.victory_boost[i] = 120;
+                                }
+                                if (self.units.flags[i] & UNIT_FLAG_DEAD) != 0 {
+                                    self.units.victory_boost[j] = 120;
+                                }
+
+                                // Emit compact battle cluster (deduplicated coarsely)
+                                if self.units.render_battles.len() < 384 * 4 {
+                                    let blat = (lat + self.units.lat[j]) * 0.5;
+                                    let blng = wrap_lng(lng + dlng * 0.5);
+                                    let mut merged = false;
+                                    let blen = self.units.render_battles.len();
+                                    let mut bi = 0;
+                                    while bi < blen {
+                                        let ex_lng = self.units.render_battles[bi];
+                                        let ex_lat = self.units.render_battles[bi + 1];
+                                        let bdlat = blat - ex_lat;
+                                        let bdlng = wrap_lng_delta(blng - ex_lng);
+                                        if bdlat * bdlat + bdlng * bdlng < 0.25 {
+                                            self.units.render_battles[bi + 2] += 1.0;
+                                            merged = true;
+                                            break;
+                                        }
+                                        bi += 4;
+                                    }
+                                    if !merged {
+                                        self.units.render_battles.push(blng);
+                                        self.units.render_battles.push(blat);
+                                        self.units.render_battles.push(2.0);
+                                        self.units
+                                            .render_battles
+                                            .push(((1u32 << side) | (1u32 << other_side)) as f32);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (self.units.flags[i] & UNIT_FLAG_DEAD) != 0 {
+                continue;
+            }
+
+            // Compute movement vector: local enemy intercept OR coarse flow field + soft separation
+            let mut mv_lat = 0.0f32;
+            let mut mv_lng = 0.0f32;
+
+            if nearest_enemy >= 0 && !enemy_in_engage {
+                let ej = nearest_enemy as usize;
+                let dlat = self.units.lat[ej] - lat;
+                let dlng = wrap_lng_delta(self.units.lng[ej] - lng);
+                let d = (dlat * dlat + dlng * dlng).sqrt().max(1e-5);
+                mv_lat = dlat / d;
+                mv_lng = dlng / d;
+            } else if cidx >= 0 {
+                let (fl_lat, fl_lng) = self.ai.sample_direction(&self.grid, side, cidx as usize);
+                mv_lat = fl_lat;
+                mv_lng = fl_lng;
+            }
+
+            // Armor spearhead bias: mechanized units visibly mass along active AI offensive arrows
+            if kind == UNIT_KIND_ARMOR && !enemy_in_engage {
+                let (sp_lat, sp_lng) = self.ai.spearhead_bias(side, lat, lng);
+                mv_lat += sp_lat * 0.42;
+                mv_lng += sp_lng * 0.42;
+            }
+
+            // Blend ally separation so dense brigade fronts stay spread shoulder-to-shoulder
+            if ally_checks > 0 {
+                mv_lat += rep_lat * 0.36;
+                mv_lng += rep_lng * 0.36;
+            }
+
+            let mag = (mv_lat * mv_lat + mv_lng * mv_lng).sqrt();
+            if mag > 1e-4 {
+                mv_lat /= mag;
+                mv_lng /= mag;
+
+                let naval_allowed = self.ai.fields[side].naval_mode
+                    || (self.units.flags[i] & UNIT_FLAG_NAVAL_TRANSPORT) != 0;
+                let mut step = if at_sea {
+                    naval_speed
+                        * if kind == UNIT_KIND_AMPHIBIOUS {
+                            1.35
+                        } else {
+                            1.0
+                        }
+                } else {
+                    base_speed * speed_mult * if on_friendly_land { 1.45 } else { 1.0 }
+                };
+                if enemy_in_engage {
+                    step *= 0.25;
+                }
+                if encircled {
+                    step *= 0.55;
+                }
+
+                // Attempt full step, then coast-slide along lat or lng if blocked
+                let cand_lat = (lat + mv_lat * step).clamp(-84.5, 84.5);
+                let cand_lng = wrap_lng(lng + mv_lng * step);
+                if self.can_unit_enter(cand_lat, cand_lng, side, naval_allowed) {
+                    self.units.lat[i] = cand_lat;
+                    self.units.lng[i] = cand_lng;
+                    if !self.is_land_at(cand_lat, cand_lng) {
+                        self.units.flags[i] |= UNIT_FLAG_NAVAL_TRANSPORT;
+                    } else if at_sea {
+                        self.units.flags[i] &= !UNIT_FLAG_NAVAL_TRANSPORT;
+                    }
+                } else if self.can_unit_enter(cand_lat, lng, side, naval_allowed) {
+                    self.units.lat[i] = cand_lat;
+                } else if self.can_unit_enter(lat, cand_lng, side, naval_allowed) {
+                    self.units.lng[i] = cand_lng;
+                }
+                self.units.dir_lat[i] = mv_lat;
+                self.units.dir_lng[i] = mv_lng;
+            }
+
+            // Territory capture: land units continuously flip enemy territory beneath them.
+            // Full radius when uncontested; tighter footprint (`r = 1`) when advancing under ranged fire.
+            let new_cidx = self
+                .grid
+                .cell_index(self.units.lat[i], self.units.lng[i])
+                .unwrap_or(usize::MAX);
+            if !enemy_in_melee
+                && new_cidx < self.grid.len()
+                && self.grid.is_land(new_cidx)
+                && self.grid.is_warzone(new_cidx)
+            {
+                let cx = (new_cidx % self.grid.width) as isize;
+                let cy = (new_cidx / self.grid.width) as isize;
+                let r = if enemy_in_engage {
+                    1
+                } else if is_super || (kind == UNIT_KIND_ARMOR && self.units.victory_boost[i] > 0) {
+                    capture_radius_cells + 1
+                } else {
+                    capture_radius_cells
+                };
+                let r_sq = r * r;
+                for dy in -r..=r {
+                    let ny = cy + dy;
+                    if ny < 0 || ny >= self.grid.height as isize {
+                        continue;
+                    }
+                    let row = ny as usize * self.grid.width;
+                    for dx in -r..=r {
+                        if dx * dx + dy * dy > r_sq {
+                            continue;
+                        }
+                        let Some(nx) = self.grid.wrap_x(cx + dx) else {
+                            continue;
+                        };
+                        let nidx = row + nx;
+                        if (self.grid.flags[nidx] & (FLAG_LAND | FLAG_WARZONE))
+                            != (FLAG_LAND | FLAG_WARZONE)
+                        {
+                            continue;
+                        }
+                        let cur_side = self.grid.side_at(nidx);
+                        if cur_side >= 0 && self.are_hostile(side, cur_side as usize) {
+                            // Liberate back to original sovereign if same side, else assign to unit's country
+                            let sov = self.grid.sovereign[nidx];
+                            let new_owner = if self.grid.side_of_country(sov) == side as i8 {
+                                sov
+                            } else {
+                                country
+                            };
+                            self.grid.set_owner(nidx, new_owner);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Emit aggregated Pocket Wipe callout when significant encircled forces collapse
+        if self.pocket_wipe_acc_men >= 2_000
+            && self.pocket_wipe_acc_n > 0
+            && self.tick.saturating_sub(self.last_pocket_event_tick) >= 90
+        {
+            let avg_lat = self.pocket_wipe_acc_lat / (self.pocket_wipe_acc_n as f32);
+            let avg_lng = self.pocket_wipe_acc_lng / (self.pocket_wipe_acc_n as f32);
+            self.events.extend_from_slice(&[
+                EVENT_POCKET_WIPE,
+                (avg_lng * 100.0).round() as i32,
+                (avg_lat * 100.0).round() as i32,
+                self.pocket_wipe_acc_men as i32,
+            ]);
+            self.last_pocket_event_tick = self.tick;
+            self.pocket_wipe_acc_men = 0;
+            self.pocket_wipe_acc_lat = 0.0;
+            self.pocket_wipe_acc_lng = 0.0;
+            self.pocket_wipe_acc_n = 0;
+        }
+
+        // 5. Bombs & Explosions MUST run while spatial grid indices (`cell_head` / `unit_next`)
+        //    are still exact (before `consolidate` / `purge_dead` shrink `self.units`).
+        self.update_bombs_and_explosions();
+
+        // 6. Periodic unit consolidation while spatial grid indices are still exact,
+        //    then compact all dead units (including bomb casualties) in one O(N) pass.
+        if self.tick.is_multiple_of(24) {
+            let soft_cap = (self.max_units_per_side as usize).min(4500);
+            self.units.consolidate(soft_cap, self.nominal_personnel);
+        } else {
+            self.units.purge_dead();
+        }
+
+        // 7. Supplied brigade reinforcement & paced division training/mobilization
+        if self.tick.is_multiple_of(30) {
+            self.update_war_economy();
+            self.reinforce_supplied_units();
+        }
+        if self.tick.is_multiple_of(45) {
+            self.run_recruitment();
+        }
+        if self.tick.is_multiple_of(90) {
+            self.tick_conscription_trickle();
+        }
+
+        // 8. Periodic capitulation, war phase & victory evaluation
+        if self.tick.is_multiple_of(60) {
+            self.update_war_phases();
+            self.check_capitulations_and_victory();
+        }
+    }
+
+    #[inline]
+    fn is_land_at(&self, lat: f32, lng: f32) -> bool {
+        self.grid
+            .cell_index(lat, lng)
+            .is_some_and(|idx| self.grid.is_land(idx))
+    }
+
+    #[inline]
+    fn can_unit_enter(&self, lat: f32, lng: f32, side: usize, naval_allowed: bool) -> bool {
+        let Some(idx) = self.grid.cell_index(lat, lng) else {
+            return false;
+        };
+        if !self.grid.is_land(idx) {
+            return naval_allowed;
+        }
+        let s = self.grid.side_at(idx);
+        s == side as i8 || (s >= 0 && self.are_hostile(side, s as usize))
+    }
+
+    /// Once per sim-second: industry from held cities, equipment production, fuel logistics,
+    /// war support dynamics, and autonomous peace overtures from exhausted nations.
+    fn update_war_economy(&mut self) {
+        let n = self.countries.len();
+        if n == 0 {
+            return;
+        }
+        let mut industry_now = vec![0.0f64; n];
+        for city in &self.cities {
+            let holder = self.grid.owner[city.cell as usize];
+            if holder == 0 {
+                continue;
+            }
+            if let Some(slot) = self.slot_of(holder) {
+                let w = (city.pop as f64).max(50_000.0);
+                // Captured factories run at half efficiency
+                industry_now[slot] += if city.sovereign_id == holder {
+                    w
+                } else {
+                    w * 0.5
+                };
+            }
+        }
+        let mut armor_units = vec![0u32; n];
+        for i in 0..self.units.len() {
+            if self.units.kind[i] == UNIT_KIND_ARMOR
+                && let Some(slot) = self.slot_of(self.units.country[i])
+            {
+                armor_units[slot] += 1;
+            }
+        }
+
+        for (slot, c) in self.countries.iter_mut().enumerate() {
+            if !c.active || c.side < 0 {
+                continue;
+            }
+            let side = c.side as usize;
+            let cid = c.id as usize;
+            let controlled = self.grid.country_controlled.get(cid).copied().unwrap_or(0);
+            let occupied = self.grid.country_occupied.get(cid).copied().unwrap_or(0);
+            let initial = c.initial_cells.max(1) as f32;
+            let retained = (controlled as f32 / initial).min(1.0);
+
+            // 1. Industrial capacity (% of pre-war base; annexations can push it past 100%)
+            c.industry = if c.initial_industry > 0.0 {
+                ((industry_now[slot] / c.initial_industry) * 100.0).min(250.0) as f32
+            } else {
+                retained * 100.0
+            };
+            let ind_frac = (c.industry / 100.0).clamp(0.0, 2.5);
+
+            // 2. Equipment production (capped stockpile)
+            let prod = Self::equipment_production(c.pop, ind_frac);
+            let cap = Self::equipment_production(c.pop, 1.0) * 120.0;
+            c.equipment = (c.equipment + prod).min(cap.max(prod));
+
+            // 3. Fuel: refined by industry, burned by armored formations
+            let armor_share = armor_units[slot] as f32 / c.unit_count.max(1) as f32;
+            let mut regen = 1.2 + 1.6 * ind_frac.min(1.5);
+            if c.capital_lost {
+                regen *= 0.7;
+            }
+            let burn = 0.6 + armor_share * 9.0;
+            c.fuel = (c.fuel + regen - burn).clamp(0.0, 100.0);
+
+            // 4. War support: casualties relative to population, lost homeland, defeats
+            let new_cas = c.casualties.saturating_sub(c.last_casualties);
+            c.last_casualties = c.casualties;
+            let pop = c.pop.max(200_000.0);
+            let mut drain = ((new_cas as f64 / pop) * 5_000.0) as f32;
+            drain += (1.0 - retained).max(0.0) * 0.30;
+            if c.capital_lost {
+                drain += 0.35;
+            }
+            let mut gain = 0.0f32;
+            match self.side_war_phase.get(side).copied().unwrap_or(0) {
+                3 => drain += 0.30,
+                2 => drain += 0.10,
+                1 => gain += 0.12,
+                _ => {}
+            }
+            gain += ((occupied.saturating_sub(controlled) as f32 / initial) * 0.6).min(0.25);
+            // Rally-around-the-flag while the homeland is invaded but holding
+            if retained > 0.6 && retained < 0.97 {
+                drain *= 0.8;
+            }
+            if c.doctrine == DOCTRINE_GUERRILLA {
+                drain *= 0.85;
+            }
+            let recover = if drain < 0.08 { 0.06 } else { 0.0 };
+            c.war_support = (c.war_support - drain + gain + recover).clamp(0.0, 100.0);
+        }
+
+        // 5. Autonomous peace overtures from war-weary sides
+        let peace_disabled = (self.config_flags & CFG_PEACE_DISABLED) != 0;
+        if peace_disabled
+            || self.tick < self.war_grace_ticks.max(300)
+            || self.tick.saturating_sub(self.last_treaty_tick) < 900
+        {
+            return;
+        }
+        let side_limit = self.side_count.min(MAX_SIDES);
+        let mut ws_sum = [0.0f64; MAX_SIDES];
+        let mut ws_w = [0.0f64; MAX_SIDES];
+        for c in &self.countries {
+            if c.active && c.side >= 0 && (c.side as usize) < side_limit {
+                let w = c.pop.max(1_000_000.0);
+                ws_sum[c.side as usize] += c.war_support as f64 * w;
+                ws_w[c.side as usize] += w;
+            }
+        }
+        let side_ws = |s: usize| -> f32 {
+            if ws_w[s] > 0.0 {
+                (ws_sum[s] / ws_w[s]) as f32
+            } else {
+                100.0
+            }
+        };
+        let mut proposer: i32 = -1;
+        let mut proposer_ws = 32.0f32;
+        for (s, &w) in ws_w.iter().enumerate().take(side_limit) {
+            if w <= 0.0 {
+                continue;
+            }
+            let ws = side_ws(s);
+            if ws < proposer_ws {
+                proposer_ws = ws;
+                proposer = s as i32;
+            }
+        }
+        if proposer < 0 {
+            return;
+        }
+        let p = proposer as usize;
+        let mut opp_ws = 0.0f32;
+        let mut has_opp = false;
+        for (s, &w) in ws_w.iter().enumerate().take(side_limit) {
+            if s != p && w > 0.0 && self.are_hostile(p, s) {
+                opp_ws = opp_ws.max(side_ws(s));
+                has_opp = true;
+            }
+        }
+        if !has_opp {
+            return;
+        }
+        let accept = opp_ws < 58.0
+            || (proposer_ws < 12.0 && self.rng.next_f32() < 0.5)
+            || self.rng.next_f32() < 0.18;
+        self.events.extend_from_slice(&[
+            EVENT_TREATY_OFFER,
+            proposer,
+            if accept { 1 } else { 0 },
+            proposer_ws.round() as i32,
+        ]);
+        self.last_treaty_tick = self.tick;
+    }
+
+    /// Lend-lease aid from a neutral patron: reserve manpower for the side, plus equipment
+    /// and fuel shared across the side's active nations.
+    pub fn lend_lease(&mut self, side: usize, manpower: f64, equipment: f32, fuel: f32) {
+        if side >= MAX_SIDES {
+            return;
+        }
+        let manpower = manpower.max(0.0);
+        self.side_recruitable[side] += manpower;
+        self.side_soldiers[side] += manpower;
+        let recipients = self
+            .countries
+            .iter()
+            .filter(|c| c.active && c.side == side as i8)
+            .count()
+            .max(1) as f32;
+        for c in &mut self.countries {
+            if c.active && c.side == side as i8 {
+                c.equipment += equipment.max(0.0) / recipients;
+                c.fuel = (c.fuel + fuel.max(0.0)).min(100.0);
+            }
+        }
+    }
+
+    /// Gradually replenish damaged, supplied, out-of-combat brigades from their side's reserve pool.
+    fn reinforce_supplied_units(&mut self) {
+        let n = self.units.len();
+        for i in 0..n {
+            let flags = self.units.flags[i];
+            if (flags & (UNIT_FLAG_DEAD | UNIT_FLAG_ENCIRCLED | UNIT_FLAG_AT_SEA)) != 0 {
+                continue;
+            }
+            if self.units.deploy_ticks[i] > 0 {
+                continue;
+            }
+            if self.tick.saturating_sub(self.units.last_combat_tick[i]) < 6 {
+                continue;
+            }
+            let cur_p = self.units.personnel[i];
+            let cap_p = self.units.personnel_cap[i];
+            if cur_p >= cap_p || cap_p == 0 {
+                continue;
+            }
+            let side = self.units.side[i] as usize;
+            if side >= MAX_SIDES || self.side_recruitable[side] < 20.0 {
+                continue;
+            }
+            let missing = cap_p - cur_p;
+            let want = ((cap_p as f32 * 0.03).ceil() as u32).max(15).min(missing);
+            let avail = self.side_recruitable[side].floor() as u32;
+            let add = want.min(avail);
+            if add == 0 {
+                continue;
+            }
+            let next_p = cur_p + add;
+            self.units.personnel[i] = next_p;
+            let ratio = (next_p as f32 / cap_p as f32).clamp(0.0, 1.0);
+            self.units.health[i] = (self.units.max_health[i] * ratio).max(self.units.health[i]);
+            self.side_recruitable[side] = (self.side_recruitable[side] - add as f64).max(0.0);
+        }
+    }
+
+    /// Ongoing monthly wartime conscription cohort trickle so long campaigns don't flatline at zero.
+    fn tick_conscription_trickle(&mut self) {
+        for c in &self.countries {
+            if !c.active || c.side < 0 || c.pop <= 0.0 {
+                continue;
+            }
+            let side = c.side as usize;
+            if side >= MAX_SIDES {
+                continue;
+            }
+            let controlled = self.grid.country_controlled[c.id as usize];
+            if controlled == 0 {
+                continue;
+            }
+            let retained = (controlled as f64 / c.initial_cells.max(1) as f64).clamp(0.1, 1.5);
+            let mut trickle = c.pop * 0.000006 * retained;
+            if c.capital_lost {
+                trickle *= 0.45;
+            }
+            if trickle >= 1.0 {
+                self.side_recruitable[side] += trickle;
+                self.side_soldiers[side] += trickle;
+            }
+        }
+    }
+
+    fn run_recruitment(&mut self) {
+        let n_countries = self.countries.len();
+        for ci in 0..n_countries {
+            if !self.countries[ci].active {
+                continue;
+            }
+            let side = self.countries[ci].side as usize;
+            if side >= MAX_SIDES {
+                continue;
+            }
+            if self.side_unit_counts[side] >= self.max_units_per_side {
+                continue;
+            }
+            let spu = self.soldiers_per_unit[side].max(self.nominal_personnel);
+            if self.side_recruitable[side] < spu as f64 {
+                continue;
+            }
+
+            let cid = self.countries[ci].id;
+            let controlled = self.grid.country_controlled[cid as usize];
+            let occupied = self.grid.country_occupied[cid as usize];
+            let effective_cells = occupied.max(controlled);
+            if effective_cells == 0 {
+                continue;
+            }
+
+            let initial = self.countries[ci].initial_cells.max(1);
+            let city_count = self.countries[ci].city_count;
+            let cur_units = self.countries[ci].unit_count;
+            let cap = ((effective_cells as f32 * 0.14 * (1.0 + city_count as f32 * 0.06)) as u32)
+                .clamp(8, self.max_units_per_side);
+            if cur_units >= cap {
+                continue;
+            }
+
+            // Realistic gradual mobilization: ~1 new brigade per week per mid-sized nation
+            // instead of instant reserve dumping in the first 30 seconds.
+            let mut chance = 0.035
+                * ((effective_cells as f32 / initial as f32).min(2.0)
+                    + 0.30
+                    + city_count as f32 * 0.04);
+            if self.countries[ci].capital_lost {
+                chance *= 0.25;
+            }
+            if self.countries[ci].buff == 3 {
+                chance *= 5.0;
+            }
+            // Weary home fronts mobilize reluctantly
+            chance *= 0.5 + self.countries[ci].war_support / 100.0;
+            if self.rng.next_f32() >= chance.min(0.24) {
+                continue;
+            }
+
+            // Pick a controlled city or fallback cached spawn cell in O(1)
+            let mut spawn_pos: Option<(f32, f32, usize)> = None;
+            let city_len = self.countries[ci].own_city_indices.len();
+            if city_len > 0 {
+                let start = self.rng.range_usize(city_len);
+                for k in 0..city_len.min(8) {
+                    let c_idx =
+                        self.countries[ci].own_city_indices[(start + k) % city_len] as usize;
+                    let city = &self.cities[c_idx];
+                    if self.grid.side_at(city.cell as usize) == side as i8 {
+                        spawn_pos = Some((city.lat, city.lng, city.cell as usize));
+                        break;
+                    }
+                }
+            }
+            if spawn_pos.is_none() {
+                let sc_len = self.countries[ci].spawn_cells.len();
+                if sc_len > 0 {
+                    let start = self.rng.range_usize(sc_len);
+                    for k in 0..sc_len.min(8) {
+                        let cell = self.countries[ci].spawn_cells[(start + k) % sc_len] as usize;
+                        if self.grid.side_at(cell) == side as i8 {
+                            let (lat, lng) = self.grid.cell_center(cell);
+                            spawn_pos = Some((lat, lng, cell));
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if let Some((lat, lng, cell)) = spawn_pos {
+                let is_alpen =
+                    self.grid.mountain_intensity(cell) > 0.35 && self.rng.next_f32() < 0.4;
+                let personnel = spu.round() as u32;
+                // Doctrine-driven force mix, gated by the nation's industrial equipment stockpile.
+                // Starved industries fall back to desperate infantry mobilization.
+                let doctrine = self.countries[ci].doctrine;
+                let roll = self.rng.next_f32();
+                let mut kind = if is_alpen {
+                    UNIT_KIND_INFANTRY
+                } else {
+                    doctrine_pick_kind(doctrine, roll)
+                };
+                if self.countries[ci].equipment < equipment_cost(kind) {
+                    kind = UNIT_KIND_INFANTRY;
+                }
+                self.countries[ci].equipment =
+                    (self.countries[ci].equipment - equipment_cost(kind)).max(0.0);
+                self.units.spawn_with_kind(
+                    lat,
+                    lng,
+                    cid,
+                    side as u8,
+                    kind,
+                    personnel,
+                    self.nominal_personnel,
+                    self.unit_base_health,
+                    is_alpen,
+                    90,
+                );
+                self.side_recruitable[side] =
+                    (self.side_recruitable[side] - personnel as f64).max(0.0);
+                self.side_unit_counts[side] += 1;
+                self.countries[ci].unit_count += 1;
+            }
+        }
+    }
+
+    fn update_bombs_and_explosions(&mut self) {
+        if (self.config_flags & CFG_BOMBS_DISABLED) != 0 {
+            self.bombs.clear();
+        } else {
+            // Update active bombs
+            let mut i = self.bombs.len();
+            while i > 0 {
+                i -= 1;
+                let step = 0.011
+                    * if self.bombs[i].progress >= 0.5 {
+                        1.0 + (self.bombs[i].progress - 0.5) * 2.5
+                    } else {
+                        1.0
+                    };
+                self.bombs[i].progress += step;
+                let t = self.bombs[i].progress.min(1.0);
+                let alt = (core::f32::consts::PI * t).sin() * self.bombs[i].peak_alt;
+                self.bombs[i].cur_lat = self.bombs[i].start_lat
+                    + (self.bombs[i].target_lat - self.bombs[i].start_lat) * t
+                    + alt;
+                self.bombs[i].cur_lng = self.bombs[i].start_lng
+                    + (self.bombs[i].target_lng - self.bombs[i].start_lng) * t;
+
+                if self.bombs[i].progress >= 1.0 {
+                    let b = self.bombs.swap_remove(i);
+                    self.explosions.push(Explosion {
+                        lat: b.target_lat,
+                        lng: b.target_lng,
+                        life: 24,
+                        max_radius: 20.0,
+                    });
+                    self.events.extend_from_slice(&[
+                        EVENT_EXPLOSION,
+                        (b.target_lat * 1000.0) as i32,
+                        (b.target_lng * 1000.0) as i32,
+                        0,
+                    ]);
+                    // Area damage via spatial grid
+                    let (sx, sy) = Units::spatial_coords(b.target_lat, b.target_lng);
+                    for dy in -1isize..=1 {
+                        let ny = sy as isize + dy;
+                        if ny < 0 || ny >= SPATIAL_H as isize {
+                            continue;
+                        }
+                        for dx in -1isize..=1 {
+                            let nx = ((sx as isize + dx).rem_euclid(SPATIAL_W as isize)) as usize;
+                            let mut cur = self.units.cell_head[ny as usize * SPATIAL_W + nx];
+                            let unit_len = self.units.len();
+                            while cur >= 0 {
+                                let u = cur as usize;
+                                if u >= unit_len {
+                                    break;
+                                }
+                                cur = self.units.unit_next[u];
+                                if (self.units.flags[u] & UNIT_FLAG_DEAD) != 0 {
+                                    continue;
+                                }
+                                if !self.are_hostile(b.side as usize, self.units.side[u] as usize) {
+                                    continue;
+                                }
+                                let dlat = self.units.lat[u] - b.target_lat;
+                                let dlng = wrap_lng_delta(self.units.lng[u] - b.target_lng);
+                                let dsq = dlat * dlat + dlng * dlng;
+                                if dsq < 0.25 {
+                                    let falloff = (1.0 - dsq.sqrt() * 2.0).max(0.2);
+                                    self.apply_damage(u, 2.8 * 4.0 * falloff, 0);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Occasional AI bomb launch
+            if !self.bases.is_empty() && !self.units.is_empty() && self.rng.next_f32() < 0.02 {
+                let bi = self.rng.range_usize(self.bases.len());
+                let base_side = self.bases[bi].side as usize;
+                let ui = self.rng.range_usize(self.units.len());
+                if (self.units.flags[ui] & UNIT_FLAG_DEAD) == 0
+                    && self.are_hostile(base_side, self.units.side[ui] as usize)
+                {
+                    let b = &self.bases[bi];
+                    self.bombs.push(Bomb {
+                        start_lat: b.lat,
+                        start_lng: b.lng,
+                        target_lat: self.units.lat[ui],
+                        target_lng: self.units.lng[ui],
+                        cur_lat: b.lat,
+                        cur_lng: b.lng,
+                        progress: 0.0,
+                        peak_alt: 1.5 + self.rng.next_f32() * 2.5,
+                        side: base_side as u8,
+                    });
+                }
+            }
+        }
+
+        let mut ei = self.explosions.len();
+        while ei > 0 {
+            ei -= 1;
+            if self.explosions[ei].life <= 1 {
+                self.explosions.swap_remove(ei);
+            } else {
+                self.explosions[ei].life -= 1;
+            }
+        }
+    }
+
+    fn update_war_phases(&mut self) {
+        for s in 0..self.side_count.min(MAX_SIDES) {
+            let cur = self.grid.side_cells[s];
+            let prev = self.side_prev_cells[s].max(1);
+            let delta = (cur as f32 - prev as f32) / (prev as f32);
+            let mp_ratio = if self.initial_side_soldiers[s] > 0.0 {
+                self.side_soldiers[s] / self.initial_side_soldiers[s]
+            } else {
+                1.0
+            };
+            self.side_war_phase[s] = if delta < -0.04 || mp_ratio < 0.1 {
+                3 // COLLAPSING
+            } else if delta < -0.005 {
+                2 // RETREATING
+            } else if delta > 0.005 {
+                1 // ADVANCING
+            } else {
+                0 // STALEMATE
+            };
+            self.side_prev_cells[s] = cur;
+        }
+    }
+
+    fn check_capitulations_and_victory(&mut self) {
+        if self.tick < self.war_grace_ticks {
+            return;
+        }
+        // Check individual country capitulation
+        let mut capitulated: Vec<(usize, u16, usize)> = Vec::new();
+        for (slot, c) in self.countries.iter().enumerate() {
+            if !c.active || c.side < 0 {
+                continue;
+            }
+            let side = c.side as usize;
+            let controlled = self.grid.country_controlled[c.id as usize];
+            let initial = c.initial_cells.max(1);
+            let pct = (controlled as f32) / (initial as f32);
+            let collapsed = (pct < 0.08 && c.unit_count == 0)
+                || (pct < 0.03)
+                || (c.capital_lost && pct < 0.18 && c.unit_count < 3)
+                // Home-front collapse: mutinies & government fall after total war exhaustion
+                || (c.war_support < 5.0 && pct < 0.65);
+            if collapsed {
+                // Only capitulate if actually has an active hostile opponent
+                let mut has_enemy = false;
+                for other in 0..self.side_count.min(MAX_SIDES) {
+                    if self.are_hostile(side, other) && self.grid.side_cells[other] > 0 {
+                        has_enemy = true;
+                        break;
+                    }
+                }
+                if has_enemy {
+                    capitulated.push((slot, c.id, side));
+                }
+            }
+        }
+
+        for (slot, cid, old_side) in capitulated {
+            self.countries[slot].active = false;
+            self.countries[slot].side = -1;
+            self.last_capitulation_tick = self.tick;
+
+            // Find strongest hostile winner country
+            let mut winner_side = 0usize;
+            let mut best_cells = 0u32;
+            for other in 0..self.side_count.min(MAX_SIDES) {
+                if self.are_hostile(old_side, other) && self.grid.side_cells[other] > best_cells {
+                    best_cells = self.grid.side_cells[other];
+                    winner_side = other;
+                }
+            }
+            let winner_country = self
+                .countries
+                .iter()
+                .find(|c| c.active && c.side == winner_side as i8)
+                .map(|c| c.id)
+                .unwrap_or(0);
+
+            // Hand over remaining sovereign cells of capitulated country in active war bbox
+            // BEFORE clearing `country_side[cid]` so `set_owner` updates `side_cells` cleanly.
+            if winner_country > 0 {
+                for y in self.grid.war_y0..self.grid.war_y1 {
+                    let row = y * self.grid.width;
+                    for x in self.grid.war_x0..self.grid.war_x1 {
+                        let idx = row + x;
+                        if self.grid.owner[idx] == cid {
+                            self.grid.set_owner(idx, winner_country);
+                        }
+                        if self.grid.sovereign[idx] == cid {
+                            let final_owner =
+                                if self.grid.owner[idx] > 0 && self.grid.owner[idx] != cid {
+                                    self.grid.owner[idx]
+                                } else {
+                                    winner_country
+                                };
+                            if self.grid.owner[idx] != final_owner {
+                                self.grid.set_owner(idx, final_owner);
+                            }
+                            self.grid.sovereign[idx] = final_owner;
+                            let fo_uid = final_owner as usize;
+                            if fo_uid < self.grid.country_sovereign_cells.len() {
+                                self.grid.country_sovereign_cells[fo_uid] += 1;
+                                self.grid.country_controlled[fo_uid] += 1;
+                            }
+                            let loser_uid = cid as usize;
+                            if loser_uid < self.grid.country_sovereign_cells.len() {
+                                self.grid.country_sovereign_cells[loser_uid] =
+                                    self.grid.country_sovereign_cells[loser_uid].saturating_sub(1);
+                            }
+                        }
+                    }
+                }
+
+                // Integrate annexed country's cities, spawn cells, and mobilizable manpower into winner
+                let loser_pop = self.countries[slot].pop;
+                let loser_cities = core::mem::take(&mut self.countries[slot].own_city_indices);
+                let loser_spawns = core::mem::take(&mut self.countries[slot].spawn_cells);
+                let w_uid = winner_country as usize;
+                if w_uid < self.country_slot.len() {
+                    let w_slot = self.country_slot[w_uid];
+                    if w_slot != u16::MAX {
+                        let winner = &mut self.countries[w_slot as usize];
+                        winner.pop += loser_pop;
+                        for ci in loser_cities {
+                            if let Some(city) = self.cities.get_mut(ci as usize) {
+                                city.sovereign_id = winner_country;
+                            }
+                            winner.own_city_indices.push(ci);
+                        }
+                        for sc in loser_spawns {
+                            if winner.spawn_cells.len() < 128 {
+                                winner.spawn_cells.push(sc);
+                            }
+                        }
+                    }
+                }
+                if winner_side < MAX_SIDES {
+                    // Add annexed nation's mobilizable manpower pool (0.6% of pop, min 2,500)
+                    let annexed_manpower = (loser_pop * 0.006).max(2_500.0);
+                    self.side_recruitable[winner_side] += annexed_manpower;
+                    self.side_soldiers[winner_side] += annexed_manpower;
+                }
+            }
+            self.grid.country_side[cid as usize] = -1;
+
+            // Disband capitulated country's units
+            for u in 0..self.units.len() {
+                if self.units.country[u] == cid {
+                    self.units.flags[u] |= UNIT_FLAG_DEAD;
+                }
+            }
+            self.units.purge_dead();
+
+            self.events.extend_from_slice(&[
+                EVENT_CAPITULATION,
+                cid as i32,
+                old_side as i32,
+                winner_side as i32,
+            ]);
+        }
+
+        // Check global war end: any active hostile pair left?
+        let mut active_sides = [false; MAX_SIDES];
+        for c in &self.countries {
+            if c.active && c.side >= 0 && (c.side as usize) < MAX_SIDES {
+                active_sides[c.side as usize] = true;
+            }
+        }
+        let mut hostile_pair_alive = false;
+        let mut last_active_side: i32 = -1;
+        let side_limit = self.side_count.min(MAX_SIDES);
+        for (a, &a_active) in active_sides.iter().enumerate().take(side_limit) {
+            if a_active {
+                last_active_side = a as i32;
+                for (b, &b_active) in active_sides.iter().enumerate().take(side_limit).skip(a + 1) {
+                    if b_active && self.are_hostile(a, b) {
+                        hostile_pair_alive = true;
+                    }
+                }
+            }
+        }
+        if !hostile_pair_alive {
+            self.war_over = true;
+            self.events
+                .extend_from_slice(&[EVENT_WAR_OVER, 1, last_active_side, 0]);
+        } else if self.units.is_empty() {
+            self.war_over = true;
+            self.events.extend_from_slice(&[EVENT_WAR_OVER, 2, -1, 0]);
+        }
+    }
+
+    pub fn apply_treaty(&mut self, treaty_type: i32, winner_side: i32) {
+        self.war_over = true;
+        if treaty_type == 1 && winner_side >= 0 && (winner_side as usize) < MAX_SIDES {
+            // Full capitulation: winner annexes all hostile land and keeps occupied gains
+            let winner_country = self
+                .countries
+                .iter()
+                .find(|c| c.active && c.side == winner_side as i8)
+                .map(|c| c.id)
+                .unwrap_or(0);
+            for y in self.grid.war_y0..self.grid.war_y1 {
+                let row = y * self.grid.width;
+                for x in self.grid.war_x0..self.grid.war_x1 {
+                    let idx = row + x;
+                    if (self.grid.flags[idx] & FLAG_WARZONE) == 0 {
+                        continue;
+                    }
+                    let s = self.grid.side_at(idx);
+                    if winner_country > 0
+                        && s >= 0
+                        && self.are_hostile(winner_side as usize, s as usize)
+                    {
+                        self.grid.set_owner(idx, winner_country);
+                        self.grid.sovereign[idx] = winner_country;
+                    } else if self.grid.owner[idx] > 0 {
+                        self.grid.sovereign[idx] = self.grid.owner[idx];
+                    }
+                }
+            }
+        } else if treaty_type == 2 {
+            // White peace: restore pre-war sovereign borders
+            for y in self.grid.war_y0..self.grid.war_y1 {
+                let row = y * self.grid.width;
+                for x in self.grid.war_x0..self.grid.war_x1 {
+                    let idx = row + x;
+                    if (self.grid.flags[idx] & FLAG_WARZONE) != 0 && self.grid.sovereign[idx] > 0 {
+                        let sov = self.grid.sovereign[idx];
+                        self.grid.set_owner(idx, sov);
+                    }
+                }
+            }
+        } else {
+            // Peace treaty (3): freeze current occupation into permanent sovereign borders
+            for y in self.grid.war_y0..self.grid.war_y1 {
+                let row = y * self.grid.width;
+                for x in self.grid.war_x0..self.grid.war_x1 {
+                    let idx = row + x;
+                    if (self.grid.flags[idx] & FLAG_WARZONE) != 0 && self.grid.owner[idx] > 0 {
+                        self.grid.sovereign[idx] = self.grid.owner[idx];
+                    }
+                }
+            }
+        }
+        self.grid.full_dirty = true;
+        self.units.clear();
+        self.events
+            .extend_from_slice(&[EVENT_WAR_OVER, treaty_type, winner_side, 0]);
+    }
+
+    fn pack_bombs_and_explosions(&mut self) {
+        self.render_bombs.clear();
+        for b in &self.bombs {
+            self.render_bombs.push(b.cur_lng);
+            self.render_bombs.push(b.cur_lat);
+            self.render_bombs.push(b.start_lng);
+            self.render_bombs.push(b.start_lat);
+            self.render_bombs.push(b.progress);
+            self.render_bombs.push(b.side as f32);
+        }
+        self.render_explosions.clear();
+        for e in &self.explosions {
+            self.render_explosions.push(e.lng);
+            self.render_explosions.push(e.lat);
+            self.render_explosions.push((e.life as f32) / 24.0);
+            self.render_explosions.push(e.max_radius);
+        }
+    }
+
+    fn pack_stats(&mut self) {
+        self.side_stats_out.fill(0.0);
+        // Sum live personnel per side
+        let mut live_pers = [0.0f64; MAX_SIDES];
+        for i in 0..self.units.len() {
+            let s = self.units.side[i] as usize;
+            if s < MAX_SIDES {
+                live_pers[s] += self.units.personnel[i] as f64;
+            }
+        }
+        for s in 0..MAX_SIDES {
+            let off = s * SIDE_STATS_STRIDE;
+            self.side_stats_out[off] = self.side_unit_counts[s] as f64;
+            self.side_stats_out[off + 1] = live_pers[s];
+            self.side_stats_out[off + 2] = self.side_recruitable[s];
+            self.side_stats_out[off + 3] = self.side_casualties[s];
+            self.side_stats_out[off + 4] = self.grid.side_cells[s] as f64;
+            self.side_stats_out[off + 5] = self.side_city_counts[s] as f64;
+            self.side_stats_out[off + 6] = self.side_war_phase[s] as f64;
+            self.side_stats_out[off + 7] = if s < self.side_count && self.grid.side_cells[s] > 0 {
+                1.0
+            } else {
+                0.0
+            };
+        }
+
+        self.country_stats_out.clear();
+        self.country_stats_out
+            .reserve(self.countries.len() * COUNTRY_STATS_STRIDE);
+        for c in &self.countries {
+            let cid = c.id as usize;
+            self.country_stats_out.push(c.id as u32);
+            self.country_stats_out
+                .push(self.grid.country_controlled[cid]);
+            self.country_stats_out.push(self.grid.country_occupied[cid]);
+            self.country_stats_out
+                .push(c.casualties.min(u32::MAX as u64) as u32);
+            self.country_stats_out.push(c.city_count);
+            self.country_stats_out.push(c.unit_count);
+            self.country_stats_out.push(if c.active { 1 } else { 0 });
+            self.country_stats_out
+                .push(c.industry.round().max(0.0) as u32);
+            self.country_stats_out.push(c.fuel.round().max(0.0) as u32);
+            self.country_stats_out
+                .push(c.war_support.round().max(0.0) as u32);
+            self.country_stats_out.push(c.doctrine as u32);
+            self.country_stats_out
+                .push(c.equipment.round().max(0.0) as u32);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_two_country_world(seed: u64) -> World {
+        let mut w = World::new(200, 100, 0.2, seed);
+        w.war_grace_ticks = 0;
+        w.set_country(1, 0, 0, 0, 0, 0.0, 0.0, 50_000_000.0, 0);
+        w.set_country(2, 1, 0, 0, 0, 0.0, 0.0, 50_000_000.0, 0);
+        w.set_hostile(0, 1, true);
+        for y in 20..80 {
+            for x in 40..100 {
+                let idx = y * 200 + x;
+                w.grid.owner[idx] = 1;
+                w.grid.sovereign[idx] = 1;
+                w.grid.de_jure[idx] = 1;
+                w.grid.flags[idx] = FLAG_LAND | FLAG_WARZONE;
+            }
+            for x in 100..160 {
+                let idx = y * 200 + x;
+                w.grid.owner[idx] = 2;
+                w.grid.sovereign[idx] = 2;
+                w.grid.de_jure[idx] = 2;
+                w.grid.flags[idx] = FLAG_LAND | FLAG_WARZONE;
+            }
+        }
+        w.add_city(50 * 200 + 60, 1, 2_000_000, true);
+        w.add_city(50 * 200 + 140, 2, 2_000_000, true);
+        w.set_side_manpower(0, 500_000.0, 200_000.0, 1000.0);
+        w.set_side_manpower(1, 500_000.0, 200_000.0, 1000.0);
+        for i in 0..40 {
+            let y = 25 + (i % 50);
+            let (lat1, lng1) = w.grid.cell_center(y * 200 + 96);
+            w.units
+                .spawn(lat1, lng1, 1, 0, 1000, 1000.0, 100.0, false, 0);
+            let (lat2, lng2) = w.grid.cell_center(y * 200 + 104);
+            w.units
+                .spawn(lat2, lng2, 2, 1, 1000, 1000.0, 100.0, false, 0);
+        }
+        w.finalize_init();
+        w
+    }
+
+    #[test]
+    fn deterministic_simulation_and_combat() {
+        let mut a = make_two_country_world(42);
+        let mut b = make_two_country_world(42);
+        a.step_ticks(90);
+        b.step_ticks(90);
+        assert_eq!(a.grid.owner, b.grid.owner);
+        assert_eq!(a.units.render_units, b.units.render_units);
+        assert_eq!(a.side_casualties, b.side_casualties);
+        assert!(a.side_casualties[0] > 0.0 || a.side_casualties[1] > 0.0);
+        assert!(!a.grid.dirty_pairs.is_empty());
+        assert!(a.coarse_casualties.iter().any(|&c| c > 0));
+    }
+
+    #[test]
+    fn stronger_side_pushes_and_captures() {
+        let mut w = make_two_country_world(99);
+        w.set_country_runtime(1, 0, 2, 2, 0.0, 0.0); // super buff for country 1
+        let start_cells = w.grid.side_cells[0];
+        w.step_ticks(120);
+        assert!(w.grid.side_cells[0] > start_cells);
+    }
+
+    #[test]
+    fn island_war_activates_naval_crossing() {
+        let mut w = World::new(200, 100, 0.2, 7);
+        w.war_grace_ticks = 0;
+        w.set_country(1, 0, 0, 0, 0, 0.0, 0.0, 20_000_000.0, 0);
+        w.set_country(2, 1, 0, 0, 0, 0.0, 0.0, 20_000_000.0, 0);
+        w.set_hostile(0, 1, true);
+        // Two islands separated by a water channel (x=70..80 is water)
+        for y in 40..60 {
+            for x in 50..70 {
+                let idx = y * 200 + x;
+                w.grid.owner[idx] = 1;
+                w.grid.sovereign[idx] = 1;
+                w.grid.flags[idx] = FLAG_LAND | FLAG_WARZONE;
+            }
+            for x in 80..100 {
+                let idx = y * 200 + x;
+                w.grid.owner[idx] = 2;
+                w.grid.sovereign[idx] = 2;
+                w.grid.flags[idx] = FLAG_LAND | FLAG_WARZONE;
+            }
+        }
+        w.add_city(50 * 200 + 60, 1, 1_000_000, true);
+        w.add_city(50 * 200 + 90, 2, 1_000_000, true);
+        let (lat, lng) = w.grid.cell_center(50 * 200 + 68);
+        w.units.spawn(lat, lng, 1, 0, 5000, 1000.0, 100.0, false, 0);
+        w.finalize_init();
+        assert!(w.ai.fields[0].naval_mode);
+        let start_lng = w.units.lng[0];
+        w.step_ticks(40);
+        assert!(w.units.lng[0] > start_lng);
+    }
+
+    #[test]
+    fn encircled_pocket_takes_attrition() {
+        let mut w = make_two_country_world(123);
+        // Drop an isolated country-1 unit deep inside country-2 land far from country-1's capital
+        let (lat, lng) = w.grid.cell_center(50 * 200 + 152);
+        w.units.clear();
+        w.units.spawn(lat, lng, 1, 0, 1000, 1000.0, 100.0, false, 0);
+        w.finalize_init();
+        w.step_ticks(60);
+        // Unit should be marked encircled and have lost health/personnel
+        assert!(w.units.is_empty() || w.units.health[0] < 100.0);
+    }
+
+    #[test]
+    fn bomb_detonation_with_simultaneous_unit_deaths_does_not_panic() {
+        let mut w = make_two_country_world(77);
+        w.unit_base_health = 8.0;
+        w.units.clear();
+        // Spawn fragile opposing units right on top of each other so units die every tick
+        for i in 0..80 {
+            let s = (i % 2) as u8;
+            let lat = ((50.0 + (i % 4) as f32 * 0.15) * 0.2) - 90.0;
+            let lng = ((if s == 0 { 99.8 } else { 100.2 }) * 0.2) - 180.0;
+            w.units
+                .spawn(lat, lng, (s + 1) as u16, s, 80, 500.0, 8.0, false, 0);
+        }
+        w.finalize_init();
+        let (slat, slng) = w.grid.cell_center(50 * 200 + 70);
+        let (tlat, tlng) = w.grid.cell_center(50 * 200 + 100);
+        for t in 0..160 {
+            if t < 40 {
+                w.bombs.push(Bomb {
+                    start_lat: slat,
+                    start_lng: slng,
+                    target_lat: tlat,
+                    target_lng: tlng,
+                    cur_lat: slat,
+                    cur_lng: slng,
+                    progress: 0.0,
+                    peak_alt: 2.0,
+                    side: 0,
+                });
+            }
+            w.step_ticks(1);
+        }
+        assert!(w.tick >= 160 || w.war_over);
+    }
+
+    #[test]
+    fn capitulation_transfers_manpower_and_cities_to_winner() {
+        let mut w = make_two_country_world(88);
+        let start_recruitable = w.side_recruitable[0];
+        let start_cities = w.countries[0].own_city_indices.len();
+        let start_pop = w.countries[0].pop;
+        // Disband side-1 defenders and occupy 99% of country 2 so it capitulates cleanly
+        for i in 0..w.units.len() {
+            if w.units.side[i] == 1 {
+                w.units.flags[i] |= UNIT_FLAG_DEAD;
+            }
+        }
+        w.units.purge_dead();
+        for y in 20..80 {
+            for x in 100..159 {
+                w.grid.set_owner(y * 200 + x, 1);
+            }
+        }
+        w.step_ticks(60);
+        assert!(w.countries[0].pop > start_pop);
+        assert!(w.countries[0].own_city_indices.len() > start_cities);
+        assert!(w.side_recruitable[0] > start_recruitable);
+    }
+
+    #[test]
+    fn war_economy_tracks_industry_and_exhaustion_drives_peace_offers() {
+        let mut w = make_two_country_world(5);
+        assert!(
+            w.countries
+                .iter()
+                .all(|c| c.doctrine != DOCTRINE_UNASSIGNED)
+        );
+        // Seize country 2's only industrial city: its industry collapses, the occupier's grows.
+        w.grid.set_owner(50 * 200 + 140, 1);
+        w.countries[1].war_support = 10.0;
+        w.tick = 1200;
+        w.last_treaty_tick = 0;
+        w.events.clear();
+        w.refresh_cities_and_coarse_units();
+        w.update_war_economy();
+        assert!(w.countries[1].industry < 50.0);
+        assert!(w.countries[0].industry > 100.0);
+        assert!(w.countries[1].war_support < 10.0);
+        assert!(
+            w.events
+                .chunks(4)
+                .any(|e| e[0] == EVENT_TREATY_OFFER && e[1] == 1)
+        );
+    }
+
+    #[test]
+    fn capital_fall_emits_event_and_lend_lease_reinforces_side() {
+        let mut w = make_two_country_world(11);
+        w.tick = 50;
+        w.events.clear();
+        w.grid.set_owner(50 * 200 + 140, 1);
+        w.refresh_cities_and_coarse_units();
+        assert!(
+            w.events
+                .chunks(4)
+                .any(|e| e[0] == EVENT_CAPITAL_FALLEN && e[1] == 2 && e[2] == 1 && e[3] == 0)
+        );
+        // Capital-fall headline fires once, not on every refresh
+        w.events.clear();
+        w.refresh_cities_and_coarse_units();
+        assert!(!w.events.chunks(4).any(|e| e[0] == EVENT_CAPITAL_FALLEN));
+
+        let before = w.side_recruitable[1];
+        let eq_before = w.countries[1].equipment;
+        w.countries[1].fuel = 10.0;
+        w.lend_lease(1, 25_000.0, 40.0, 30.0);
+        assert_eq!(w.side_recruitable[1], before + 25_000.0);
+        assert!(w.countries[1].equipment > eq_before);
+        assert_eq!(w.countries[1].fuel, 40.0);
+    }
+
+    #[test]
+    fn continuity_survives_a_handoff() {
+        let mut a = make_two_country_world(21);
+        a.step_ticks(120);
+        assert!(
+            a.countries.iter().any(|c| c.casualties > 0),
+            "fighting happened"
+        );
+        let saved = a.export_continuity();
+        let kinds: Vec<f64> = (0..a.units.len()).map(|i| a.units.kind[i] as f64).collect();
+
+        // The resumed war is a fresh world built from the handoff, like the JS client does.
+        let mut b = make_two_country_world(99);
+        assert_eq!(b.tick, 0);
+        let mut data = saved.clone();
+        data.push(kinds.len() as f64);
+        data.extend_from_slice(&kinds);
+        assert!(b.import_continuity(&data));
+        assert_eq!(b.tick, a.tick, "the war clock continues");
+        assert_eq!(b.side_recruitable, a.side_recruitable);
+        assert_eq!(b.side_casualties, a.side_casualties);
+        for (ca, cb) in a.countries.iter().zip(&b.countries) {
+            assert_eq!(ca.casualties, cb.casualties);
+            assert_eq!(ca.war_support, cb.war_support);
+            assert_eq!(ca.equipment, cb.equipment);
+            assert_eq!(ca.doctrine, cb.doctrine);
+        }
+        let n = kinds.len().min(b.units.len());
+        for i in 0..n {
+            assert_eq!(
+                b.units.kind[i] as f64, kinds[i],
+                "unit {i} keeps its archetype"
+            );
+        }
+        b.step_ticks(10);
+        assert_eq!(b.tick, a.tick + 10);
+
+        assert!(!b.import_continuity(&[]), "malformed buffers are refused");
+        assert!(
+            !b.import_continuity(&[2.0, 0.0, 0.0, 0.0, 0.0, 8.0]),
+            "wrong version refused"
+        );
+        assert!(
+            !b.import_continuity(&saved[..10]),
+            "truncated buffers are refused"
+        );
+    }
+
+    #[test]
+    fn neutral_neighbour_joins_running_war() {
+        let mut w = make_two_country_world(5);
+        // A neutral country west of the aggressor, outside the original war zone.
+        for y in 20..80 {
+            for x in 5..40 {
+                let idx = y * 200 + x;
+                w.grid.owner[idx] = 3;
+                w.grid.sovereign[idx] = 3;
+                w.grid.de_jure[idx] = 3;
+                w.grid.flags[idx] = FLAG_LAND;
+            }
+        }
+        w.add_city(50 * 200 + 20, 3, 1_500_000, true);
+        w.step_ticks(20);
+        let side1_before = w.grid.side_cells[1];
+        let mustered = w.join_war(3, 1, 20_000_000.0, 60_000.0);
+        assert!(mustered >= 3, "joiner musters a first wave, got {mustered}");
+        assert!(w.grid.war_x0 <= 5, "war zone grows over the joiner");
+        assert!((w.grid.flags[50 * 200 + 10] & FLAG_WARZONE) != 0);
+        assert!(w.grid.side_cells[1] > side1_before);
+        let slot = w.country_slot[3] as usize;
+        assert!(w.countries[slot].active && w.countries[slot].side == 1);
+        assert_eq!(w.countries[slot].own_city_indices.len(), 1);
+        assert!(w.units.country.iter().filter(|&&c| c == 3).count() as u32 == mustered);
+        assert_eq!(
+            w.join_war(3, 1, 20_000_000.0, 60_000.0),
+            0,
+            "joins only once"
+        );
+        assert_eq!(
+            w.join_war(9, 1, 1_000_000.0, 10_000.0),
+            0,
+            "landless countries can't join"
+        );
+        w.step_ticks(200);
+    }
+}

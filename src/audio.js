@@ -1,21 +1,48 @@
 import { loadStoredCustomTrack } from "./local-files.js";
 import { getCookie, setCookie } from "./preferences.js";
+import { ParadoxSoundEngine } from "./sound-engine.ts";
+
 export let isMuted = false;
 export function setSecretSounds(value) {
 	useSecretSounds = value;
 }
 export function setCustomTrack(value) {
 	customTrackUrl = value;
+	soundEngine.setHasCustomTrack(Boolean(value));
 }
 export function stopBackgroundMusic() {
-	if (bgMusicSource) bgMusicSource.stop();
+	if (bgMusicSource) {
+		try {
+			bgMusicSource.onended = null;
+			bgMusicSource.stop();
+			bgMusicSource.disconnect();
+		} catch (_e) {}
+	}
 	bgMusicSource = null;
+	soundEngine.stopAdaptiveScore();
 }
+
 export const explosionUrl = "assets/audio/explosion-pas-61639.mp3";
 export const clickUrl = "assets/audio/low-button-click-331780.mp3";
 
-// No soundtrack ships with the game. Players can pick a local track in Settings.
-export const bgMusicUrls = [];
+// Built-in Google Flow Music (Lyria 3.5) orchestral soundtrack playlists;
+// automatically falls back to the procedural adaptive score if offline/unavailable.
+export const peaceMusicUrls = [
+	"assets/audio/music/war-room-overture.mp3",
+	"assets/audio/music/cartographers-vigil.mp3",
+];
+export const warMusicUrls = [
+	"assets/audio/music/iron-front-advance.mp3",
+	"assets/audio/music/theater-of-operations.mp3",
+];
+export const bgMusicUrls = [...peaceMusicUrls, ...warMusicUrls];
+/** Dedicated Flow Music themes of the flashpoint bookmarks (src/bookmarks.js). */
+export const flashpointThemeUrls = [
+	"assets/audio/music/winter-front.mp3",
+	"assets/audio/music/island-chain.mp3",
+	"assets/audio/music/thirty-eighth-parallel.mp3",
+	"assets/audio/music/bloc-war.mp3",
+];
 
 export const warStartUrl = "assets/audio/war.wav";
 export const peaceUrl = "assets/audio/peace.wav";
@@ -27,6 +54,8 @@ export const secretPeaceDealUrl = "assets/audio/secret/hoi4-peace-deal.mp3";
 export const audioCtx = new (
 	window.AudioContext || window.webkitAudioContext
 )();
+export const soundEngine = new ParadoxSoundEngine(audioCtx);
+
 export let explosionBuffer = null;
 export let clickBuffer = null;
 // Background music buffers keyed by URL
@@ -43,10 +72,35 @@ export let bgMusicGain = null;
 // Track index currently playing from bgMusicUrls
 export let currentBgTrackIndex = null;
 export let customTrackUrl = null;
+/** A flashpoint's theme: it opens that war, then the war rotation continues. */
+let themeTrackUrl = null;
 /** @type {Promise<void> | null} */
 let customTrackRestore = null;
 export let warAmbianceSource = null;
 export let warAmbianceGain = null;
+/** @type {"PEACE" | "WAR"} */
+let currentAudioMood = "PEACE";
+let currentTrackUrl = null;
+let bgTrackGeneration = 0;
+
+function readSavedVolume(cookieKey, fallback) {
+	const raw = getCookie(cookieKey);
+	if (raw === "" || raw == null) return fallback;
+	const parsed = parseFloat(raw);
+	return Number.isFinite(parsed) ? Math.max(0, Math.min(1, parsed)) : fallback;
+}
+
+function syncInitialVolumesFromCookies() {
+	soundEngine.setVolumes({
+		music: readSavedVolume("mw_music_vol", 0.45),
+		sfx: readSavedVolume("mw_sfx_vol", 0.75),
+		ambience: readSavedVolume("mw_ambience_vol", 0.65),
+	});
+	const savedAdaptive = getCookie("mw_adaptive_music");
+	if (savedAdaptive === "false") {
+		soundEngine.setAdaptiveScoreEnabled(false);
+	}
+}
 
 /**
  * High-priority loader for small UI elements.
@@ -64,9 +118,14 @@ export const loadImmediate = async (url) => {
 };
 
 let _clickLoadPromise = null;
+let _volumesSynced = false;
 
 /** Unlock audio from a user gesture without starting the full soundtrack download. */
 export async function primeAudio() {
+	if (!_volumesSynced) {
+		_volumesSynced = true;
+		syncInitialVolumesFromCookies();
+	}
 	if (audioCtx.state === "suspended") {
 		try {
 			await audioCtx.resume();
@@ -74,6 +133,7 @@ export async function primeAudio() {
 			console.warn("AudioContext resume failed", error);
 		}
 	}
+	soundEngine.ensureInitialized();
 	if (!clickBuffer) {
 		_clickLoadPromise ||= loadImmediate(clickUrl).then((buffer) => {
 			if (buffer) clickBuffer = buffer;
@@ -83,12 +143,167 @@ export async function primeAudio() {
 	return _clickLoadPromise;
 }
 
+const decodeAudioUrl = async (url) => {
+	try {
+		const response = await fetch(encodeURI(url));
+		if (!response.ok) throw new Error(`HTTP ${response.status}`);
+		const arrayBuffer = await response.arrayBuffer();
+		return await new Promise((resolve, reject) => {
+			audioCtx.decodeAudioData(arrayBuffer, resolve, (err) => {
+				console.warn(`Decoding failure for ${url}:`, err);
+				reject(err);
+			});
+		});
+	} catch (e) {
+		console.warn(`Audio Force-Load Error: Failed for ${url}`, e);
+		return null;
+	}
+};
+
+function getActivePlaylist() {
+	if (customTrackUrl) return [customTrackUrl];
+	if (currentAudioMood === "WAR" && warMusicUrls.length) {
+		return themeTrackUrl ? [themeTrackUrl, ...warMusicUrls] : warMusicUrls;
+	}
+	if (currentAudioMood === "PEACE" && peaceMusicUrls.length)
+		return peaceMusicUrls;
+	return bgMusicUrls;
+}
+
+function ensureMusicGain() {
+	if (bgMusicGain) return bgMusicGain;
+	if (typeof audioCtx.createGain !== "function") return null;
+	bgMusicGain = audioCtx.createGain();
+	const musicInput = soundEngine.getMusicInputNode();
+	bgMusicGain.gain.setValueAtTime(1, audioCtx.currentTime);
+	bgMusicGain.connect(musicInput || audioCtx.destination);
+	return bgMusicGain;
+}
+
+async function playBackgroundTrack(index, fadeSec = 1.4) {
+	const gen = ++bgTrackGeneration;
+	if (audioCtx.state === "suspended") {
+		try {
+			await audioCtx.resume();
+		} catch (_e) {}
+	}
+
+	const playlist = getActivePlaylist();
+	if (!playlist.length) {
+		// No audio file tracks available -> start built-in adaptive orchestral score
+		soundEngine.setHasCustomTrack(false);
+		soundEngine.startAdaptiveScore();
+		return;
+	}
+
+	soundEngine.setHasCustomTrack(true);
+	let pickedIndex =
+		index == null || index < 0 || index >= playlist.length
+			? Math.floor(Math.random() * playlist.length)
+			: index;
+	let url = playlist[pickedIndex];
+
+	if (bgMusicSource && currentTrackUrl === url) {
+		return;
+	}
+
+	while (!bgMusicBuffers[url]) {
+		const buf = await decodeAudioUrl(url);
+		if (gen !== bgTrackGeneration) return;
+		if (!buf) {
+			console.warn(`Force-skipping broken track: ${url}`);
+			if (customTrackUrl || playlist.length < 2) {
+				soundEngine.setHasCustomTrack(false);
+				soundEngine.startAdaptiveScore();
+				return;
+			}
+			pickedIndex = (pickedIndex + 1) % playlist.length;
+			url = playlist[pickedIndex];
+			continue;
+		}
+		bgMusicBuffers[url] = buf;
+	}
+	if (gen !== bgTrackGeneration) return;
+
+	// Crossfade out previous source smoothly
+	const oldSource = bgMusicSource;
+	const oldGain = bgMusicGain;
+	if (oldSource) {
+		oldSource.onended = null;
+		if (oldGain && typeof audioCtx.createGain === "function") {
+			const now = audioCtx.currentTime;
+			oldGain.gain.cancelScheduledValues(now);
+			oldGain.gain.setTargetAtTime(0.0001, now, Math.max(0.15, fadeSec * 0.3));
+			setTimeout(
+				() => {
+					try {
+						oldSource.stop();
+						oldSource.disconnect();
+						oldGain.disconnect();
+					} catch (_e) {}
+				},
+				Math.round(fadeSec * 1000 + 250),
+			);
+		} else {
+			try {
+				oldSource.stop();
+				oldSource.disconnect();
+			} catch (_e) {}
+		}
+		bgMusicSource = null;
+		bgMusicGain = null;
+	}
+
+	const trackGain = ensureMusicGain();
+	if (!trackGain) return;
+
+	const source = audioCtx.createBufferSource();
+	source.buffer = bgMusicBuffers[url];
+	source.loop = playlist.length === 1;
+	source.connect(trackGain);
+
+	const now = audioCtx.currentTime;
+	trackGain.gain.cancelScheduledValues(now);
+	trackGain.gain.setValueAtTime(0.0001, now);
+	trackGain.gain.linearRampToValueAtTime(1.0, now + fadeSec);
+
+	bgMusicSource = source;
+	currentTrackUrl = url;
+	currentBgTrackIndex = pickedIndex;
+
+	try {
+		source.start(0);
+	} catch (e) {
+		console.warn("Force play failed at start phase:", e);
+	}
+
+	source.onended = () => {
+		if (bgMusicSource !== source) return;
+		bgMusicSource = null;
+		currentTrackUrl = null;
+		if (customTrackUrl) {
+			playBackgroundTrack(0, 0.8);
+			return;
+		}
+		const activeList = getActivePlaylist();
+		if (!activeList.length) return;
+		let next = Math.floor(Math.random() * activeList.length);
+		if (activeList.length > 1 && next === currentBgTrackIndex) {
+			next = (next + 1) % activeList.length;
+		}
+		playBackgroundTrack(next, 1.2);
+	};
+}
+
 export async function initAudio() {
 	await primeAudio();
 	customTrackRestore ||= loadStoredCustomTrack().then((url) => {
 		customTrackUrl ??= url;
+		if (customTrackUrl) soundEngine.setHasCustomTrack(true);
 	});
 	await customTrackRestore;
+
+	soundEngine.startWarRoomBed();
 
 	if (isAudioLoading) return;
 
@@ -104,137 +319,29 @@ export async function initAudio() {
 
 	isAudioLoading = true;
 
-	const load = async (url) => {
-		try {
-			// Encode URI to handle spaces and non-ASCII characters in asset paths
-			const response = await fetch(encodeURI(url));
-			if (!response.ok) throw new Error(`HTTP ${response.status}`);
-			const arrayBuffer = await response.arrayBuffer();
-			return await new Promise((resolve, reject) => {
-				audioCtx.decodeAudioData(arrayBuffer, resolve, (err) => {
-					console.warn(`Decoding failure for ${url}:`, err);
-					reject(err);
-				});
-			});
-		} catch (e) {
-			console.warn(`Audio Force-Load Error: Failed for ${url}`, e);
-			return null;
-		}
-	};
-
-	// Helper to start playing a specific background track index
-	const playBackgroundTrack = async (index) => {
-		// Force resume on every track change attempt to stay ahead of browser suspension
-		if (audioCtx.state === "suspended") {
-			try {
-				await audioCtx.resume();
-			} catch (_e) {}
-		}
-
-		if (!customTrackUrl && !bgMusicUrls.length) return;
-		let url;
-		if (customTrackUrl) {
-			url = customTrackUrl;
-		} else {
-			if (index == null || index < 0 || index >= bgMusicUrls.length) {
-				index = Math.floor(Math.random() * bgMusicUrls.length);
-			}
-			url = bgMusicUrls[index];
-		}
-
-		while (!bgMusicBuffers[url]) {
-			const buf = await load(url);
-			if (!buf) {
-				console.warn(`Force-skipping broken track: ${url}`);
-				if (customTrackUrl || bgMusicUrls.length < 2) return;
-				index = (index + 1) % bgMusicUrls.length;
-				url = customTrackUrl || bgMusicUrls[index];
-				continue;
-			}
-			bgMusicBuffers[url] = buf;
-		}
-
-		// Stop any existing source to ensure only one plays
-		if (bgMusicSource) {
-			try {
-				bgMusicSource.onended = null;
-				bgMusicSource.stop();
-				bgMusicSource.disconnect();
-			} catch (_e) {}
-			bgMusicSource = null;
-		}
-
-		bgMusicSource = audioCtx.createBufferSource();
-		bgMusicSource.buffer = bgMusicBuffers[url];
-		bgMusicSource.loop = false;
-
-		if (!bgMusicGain) {
-			bgMusicGain = audioCtx.createGain();
-			const savedVol = getCookie("mw_music_vol");
-			const initialVol = savedVol !== "" ? parseFloat(savedVol) : 0.45; // Increased default volume
-			bgMusicGain.gain.setValueAtTime(initialVol, audioCtx.currentTime);
-
-			const slider = /** @type {HTMLInputElement} */ (
-				document.getElementById("music-volume-slider")
-			);
-			const valLabel = document.getElementById("music-vol-val");
-			if (slider && valLabel) {
-				slider.value = String(initialVol);
-				valLabel.innerText = `${Math.round(initialVol * 100)}%`;
-			}
-
-			bgMusicGain.connect(audioCtx.destination);
-		}
-
-		bgMusicSource.connect(bgMusicGain);
-
-		try {
-			bgMusicSource.start(0);
-		} catch (e) {
-			console.warn("Force play failed at start phase:", e);
-		}
-
-		currentBgTrackIndex = index;
-
-		// When track ends, pick a different random one
-		bgMusicSource.onended = () => {
-			bgMusicSource = null;
-			if (customTrackUrl) {
-				playBackgroundTrack(0); // Loop custom track
-				return;
-			}
-			if (!bgMusicUrls.length) return;
-			let next = Math.floor(Math.random() * bgMusicUrls.length);
-			if (bgMusicUrls.length > 1 && next === currentBgTrackIndex) {
-				next = (next + 1) % bgMusicUrls.length;
-			}
-			playBackgroundTrack(next);
-		};
-	};
-
-	// Prioritize loading and playing background music immediately
 	const startMusic = async () => {
-		if (bgMusicSource || isAudioLoading) return;
-		// Pick a random starting track
-		const startIndex = Math.floor(Math.random() * bgMusicUrls.length);
-		await playBackgroundTrack(startIndex);
+		if (bgMusicSource) return;
+		await playBackgroundTrack(null, 1.6);
 	};
 
-	// Fire off music load/play and other sounds in parallel
 	const effectTasks = [
-		load(explosionUrl).then((b) => (explosionBuffer = b || explosionBuffer)),
+		decodeAudioUrl(explosionUrl).then(
+			(b) => (explosionBuffer = b || explosionBuffer),
+		),
 		!clickBuffer
-			? load(clickUrl).then((b) => (clickBuffer = b || clickBuffer))
+			? decodeAudioUrl(clickUrl).then((b) => (clickBuffer = b || clickBuffer))
 			: Promise.resolve(),
-		load(warStartUrl).then((b) => (warStartBuffer = b || warStartBuffer)),
-		load(peaceUrl).then((b) => (peaceBuffer = b || peaceBuffer)),
-		load(secretWarDeclaredUrl).then(
+		decodeAudioUrl(warStartUrl).then(
+			(b) => (warStartBuffer = b || warStartBuffer),
+		),
+		decodeAudioUrl(peaceUrl).then((b) => (peaceBuffer = b || peaceBuffer)),
+		decodeAudioUrl(secretWarDeclaredUrl).then(
 			(b) => (secretWarDeclaredBuffer = b || secretWarDeclaredBuffer),
 		),
-		load(secretPeaceDealUrl).then(
+		decodeAudioUrl(secretPeaceDealUrl).then(
 			(b) => (secretPeaceDealBuffer = b || secretPeaceDealBuffer),
 		),
-		load(warAmbianceUrl).then(
+		decodeAudioUrl(warAmbianceUrl).then(
 			(b) => (warAmbianceBuffer = b || warAmbianceBuffer),
 		),
 	];
@@ -248,7 +355,31 @@ export async function initAudio() {
 	}
 }
 
+/** A flashpoint bookmark's theme opens its war; null = a random war track. */
+export function setThemeTrack(url) {
+	themeTrackUrl = url || null;
+}
+
+export function setAudioMood(mood) {
+	const next = mood === "WAR" ? "WAR" : "PEACE";
+	if (currentAudioMood === next) return;
+	currentAudioMood = next;
+	soundEngine.setMood(next);
+	const playlist = getActivePlaylist();
+	if (!customTrackUrl && playlist.length > 0) {
+		const themed =
+			next === "WAR" && themeTrackUrl ? playlist.indexOf(themeTrackUrl) : -1;
+		playBackgroundTrack(themed >= 0 ? themed : null, 2.2);
+	}
+}
+
+export function updateBattlefieldSoundscape(state) {
+	soundEngine.updateBattlefieldState(state);
+}
+
 export function playWarAmbiance() {
+	soundEngine.setMood("WAR");
+	setAudioMood("WAR");
 	if (!audioCtx || !warAmbianceBuffer || warAmbianceSource) return;
 
 	warAmbianceSource = audioCtx.createBufferSource();
@@ -256,27 +387,36 @@ export function playWarAmbiance() {
 	warAmbianceSource.loop = true;
 
 	warAmbianceGain = audioCtx.createGain();
-	// Play "really quietly" as requested
-	warAmbianceGain.gain.setValueAtTime(0, audioCtx.currentTime);
-	warAmbianceGain.gain.linearRampToValueAtTime(0.05, audioCtx.currentTime + 2);
+	warAmbianceGain.gain.setValueAtTime(0.0001, audioCtx.currentTime);
+	warAmbianceGain.gain.linearRampToValueAtTime(
+		0.85,
+		audioCtx.currentTime + 2.0,
+	);
 
+	const ambInput = soundEngine.getAmbienceInputNode();
 	warAmbianceSource.connect(warAmbianceGain);
-	warAmbianceGain.connect(audioCtx.destination);
+	warAmbianceGain.connect(ambInput || audioCtx.destination);
 	warAmbianceSource.start(0);
 }
 
 export function stopWarAmbiance() {
+	setAudioMood("PEACE");
+	soundEngine.updateBattlefieldState({ isWar: false, activeBattles: 0 });
 	if (warAmbianceSource) {
 		const sourceToStop = warAmbianceSource;
 		const gainToStop = warAmbianceGain;
 
 		if (gainToStop) {
-			gainToStop.gain.linearRampToValueAtTime(0, audioCtx.currentTime + 1.5);
+			gainToStop.gain.linearRampToValueAtTime(
+				0.0001,
+				audioCtx.currentTime + 1.5,
+			);
 		}
 
 		setTimeout(() => {
 			try {
 				sourceToStop.stop();
+				sourceToStop.disconnect();
 			} catch (_e) {}
 		}, 1600);
 
@@ -285,74 +425,87 @@ export function stopWarAmbiance() {
 	}
 }
 
-export function playExplosionSound() {
-	if (isMuted || !audioCtx || !explosionBuffer) return;
-	const source = audioCtx.createBufferSource();
-	source.buffer = explosionBuffer;
-
-	// Create a filter but make it less aggressive (higher cutoff)
-	const filterNode = audioCtx.createBiquadFilter();
-	filterNode.type = "lowpass";
-	filterNode.frequency.setValueAtTime(1800, audioCtx.currentTime);
-	filterNode.Q.setValueAtTime(1, audioCtx.currentTime);
-
-	const gainNode = audioCtx.createGain();
-	const startVol = 0.45; // Significantly increased volume for clarity
-	gainNode.gain.setValueAtTime(startVol, audioCtx.currentTime);
-	// Linear ramp is often more predictable for short samples
-	gainNode.gain.linearRampToValueAtTime(
-		0,
-		audioCtx.currentTime + explosionBuffer.duration,
-	);
-
-	source.connect(filterNode);
-	filterNode.connect(gainNode);
-	gainNode.connect(audioCtx.destination);
-	source.start(0);
+export function playExplosionSound(pan = 0, intensity = 1) {
+	if (isMuted || !audioCtx) return;
+	soundEngine.playExplosion(explosionBuffer, pan, intensity);
 }
 
 export function playClickSound() {
-	if (isMuted || !audioCtx || !clickBuffer) return;
-	const source = audioCtx.createBufferSource();
-	source.buffer = clickBuffer;
-	const gainNode = audioCtx.createGain();
-	// Reduced gain to 0.1 to address the "too loud" feedback while maintaining auditability
-	gainNode.gain.setValueAtTime(0.1, audioCtx.currentTime);
-	source.connect(gainNode);
-	gainNode.connect(audioCtx.destination);
-	source.start(0);
+	if (isMuted || !audioCtx) return;
+	soundEngine.playUiClick();
+}
+
+export function playUiPrimarySound() {
+	if (isMuted || !audioCtx) return;
+	soundEngine.playUiPrimary();
+}
+
+export function playUiTabSound() {
+	if (isMuted || !audioCtx) return;
+	soundEngine.playUiTab();
+}
+
+export function playUiToggleSound(enabled = true) {
+	if (isMuted || !audioCtx) return;
+	soundEngine.playUiToggle(enabled);
+}
+
+export function playUiBackSound() {
+	if (isMuted || !audioCtx) return;
+	soundEngine.playUiBack();
+}
+
+export function playSpeedTickSound(speedIndex) {
+	if (isMuted || !audioCtx) return;
+	soundEngine.playSpeedTick(speedIndex);
+}
+
+export function playPauseToggleSound(paused) {
+	if (isMuted || !audioCtx) return;
+	soundEngine.playPauseToggle(paused);
+}
+
+export function playCountrySelectSound(pan = 0) {
+	if (isMuted || !audioCtx) return;
+	soundEngine.playCountrySelect(pan);
+}
+
+export function playCountryRecruitSound(pan = 0) {
+	if (isMuted || !audioCtx) return;
+	soundEngine.playCountryRecruit(pan);
+}
+
+export function playCapitulationSound() {
+	if (isMuted || !audioCtx) return;
+	soundEngine.playCapitulation();
+}
+
+export function playCapitalFallenSound() {
+	if (isMuted || !audioCtx) return;
+	soundEngine.playCapitalFallen();
+}
+
+export function playTelegraphSound(major = false) {
+	if (isMuted || !audioCtx) return;
+	soundEngine.playTelegraph(major);
 }
 
 export function playWarStartSound() {
 	if (isMuted || !audioCtx) return;
-	const buffer =
-		useSecretSounds && secretWarDeclaredBuffer
-			? secretWarDeclaredBuffer
-			: warStartBuffer;
-	if (!buffer) return;
-	const source = audioCtx.createBufferSource();
-	source.buffer = buffer;
-	const gainNode = audioCtx.createGain();
-	gainNode.gain.setValueAtTime(0.15, audioCtx.currentTime); // Quiet start
-	source.connect(gainNode);
-	gainNode.connect(audioCtx.destination);
-	source.start(0);
+	soundEngine.playWarDeclared(
+		useSecretSounds,
+		secretWarDeclaredBuffer,
+		warStartBuffer,
+	);
 }
 
 export function playPeaceSound() {
 	if (isMuted || !audioCtx) return;
-	const buffer =
-		useSecretSounds && secretPeaceDealBuffer
-			? secretPeaceDealBuffer
-			: peaceBuffer;
-	if (!buffer) return;
-	const source = audioCtx.createBufferSource();
-	source.buffer = buffer;
-	const gainNode = audioCtx.createGain();
-	gainNode.gain.setValueAtTime(0.15, audioCtx.currentTime);
-	source.connect(gainNode);
-	gainNode.connect(audioCtx.destination);
-	source.start(0);
+	soundEngine.playPeaceTreaty(
+		useSecretSounds,
+		secretPeaceDealBuffer,
+		peaceBuffer,
+	);
 }
 
 // Global click listener using capture phase to ensure sounds play even when stopPropagation is used
@@ -364,14 +517,77 @@ document.addEventListener(
 			audioCtx.resume().catch(() => {});
 		}
 
-		// Unlock only the tiny click sound here. Full soundtrack/effect downloads
-		// begin after the selected world has finished loading.
+		// Unlock audio engine & start main-menu / war-room soundtrack on first gesture
 		primeAudio();
+		if (!bgMusicSource && !isAudioLoading) {
+			void initAudio();
+		}
 
-		const interactiveSelector =
-			'button, .menu-card, input, select, [role="button"], .side-header';
-		if (/** @type {Element} */ (e.target).closest(interactiveSelector)) {
+		const target = /** @type {Element} */ (e.target);
+		const control = target.closest(
+			'button, summary, .menu-card, .scroller-card, .era-card, input, select, [role="button"], .side-header',
+		);
+		if (!control) return;
+
+		// Dedicated game controls play their own specialized sound (avoid double-click)
+		if (
+			control.id === "pause-btn" ||
+			control.classList.contains("hud-speed-input") ||
+			control.closest(".hud-speed-option")
+		) {
+			return;
+		}
+
+		if (
+			control.classList.contains("start-btn") ||
+			(control.classList.contains("menu-v2-link") &&
+				control.classList.contains("primary"))
+		) {
+			playUiPrimarySound();
+		} else if (
+			control.classList.contains("selection-back-btn") ||
+			control.classList.contains("clear-slot-btn") ||
+			control.id.includes("close") ||
+			control.id.includes("cancel")
+		) {
+			playUiBackSound();
+		} else if (
+			control.classList.contains("settings-tab-btn") ||
+			control.classList.contains("scroller-card") ||
+			control.classList.contains("era-card") ||
+			control.tagName === "SUMMARY"
+		) {
+			playUiTabSound();
+		} else if (
+			control.tagName === "INPUT" &&
+			/** @type {HTMLInputElement} */ (control).type === "checkbox"
+		) {
+			playUiToggleSound(/** @type {HTMLInputElement} */ (control).checked);
+		} else if (control.id === "view-mode-btn") {
+			playUiToggleSound(control.getAttribute("data-mode") !== "flag");
+		} else {
 			playClickSound();
+		}
+	},
+	true,
+);
+
+// Delicate brass hover tick on hero menu items & scenario bookmark cards only
+document.addEventListener(
+	"pointerenter",
+	(e) => {
+		const target = /** @type {Element | null} */ (
+			e.target instanceof Element ? e.target : null
+		);
+		if (!target) return;
+		if (
+			target.matches(
+				".menu-v2-link, .scroller-card, .era-card, .start-btn, .settings-tab-btn",
+			)
+		) {
+			if (audioCtx.state === "running") {
+				soundEngine.playUiHover();
+			}
 		}
 	},
 	true,
@@ -380,38 +596,78 @@ document.addEventListener(
 export function wireAudioControls({
 	musicVolumeSlider,
 	musicVolVal,
+	sfxVolumeSlider = /** @type {HTMLInputElement | null} */ (
+		document.getElementById("sfx-volume-slider")
+	),
+	sfxVolVal = document.getElementById("sfx-vol-val"),
+	ambienceVolumeSlider = /** @type {HTMLInputElement | null} */ (
+		document.getElementById("ambience-volume-slider")
+	),
+	ambienceVolVal = document.getElementById("ambience-vol-val"),
+	adaptiveMusicCheckbox = /** @type {HTMLInputElement | null} */ (
+		document.getElementById("adaptive-music-checkbox")
+	),
 	muteBtn,
 	isSimulating,
 }) {
-	musicVolumeSlider.addEventListener("input", (e) => {
-		const vol = parseFloat(e.target.value);
-		musicVolVal.innerText = `${Math.round(vol * 100)}%`;
-		if (bgMusicGain && !isMuted) {
-			bgMusicGain.gain.setTargetAtTime(vol, audioCtx.currentTime, 0.05);
-		}
-		setCookie("mw_music_vol", vol);
-	});
+	syncInitialVolumesFromCookies();
+	const currentVols = soundEngine.getVolumes();
+
+	if (musicVolumeSlider && musicVolVal) {
+		musicVolumeSlider.value = String(currentVols.music);
+		musicVolVal.innerText = `${Math.round(currentVols.music * 100)}%`;
+		musicVolumeSlider.addEventListener("input", (e) => {
+			const vol = parseFloat(/** @type {HTMLInputElement} */ (e.target).value);
+			musicVolVal.innerText = `${Math.round(vol * 100)}%`;
+			soundEngine.setVolumes({ music: vol });
+			setCookie("mw_music_vol", vol);
+		});
+	}
+
+	if (sfxVolumeSlider && sfxVolVal) {
+		sfxVolumeSlider.value = String(currentVols.sfx);
+		sfxVolVal.innerText = `${Math.round(currentVols.sfx * 100)}%`;
+		sfxVolumeSlider.addEventListener("input", (e) => {
+			const vol = parseFloat(/** @type {HTMLInputElement} */ (e.target).value);
+			sfxVolVal.innerText = `${Math.round(vol * 100)}%`;
+			soundEngine.setVolumes({ sfx: vol });
+			setCookie("mw_sfx_vol", vol);
+		});
+		sfxVolumeSlider.addEventListener("change", () => {
+			playClickSound();
+		});
+	}
+
+	if (ambienceVolumeSlider && ambienceVolVal) {
+		ambienceVolumeSlider.value = String(currentVols.ambience);
+		ambienceVolVal.innerText = `${Math.round(currentVols.ambience * 100)}%`;
+		ambienceVolumeSlider.addEventListener("input", (e) => {
+			const vol = parseFloat(/** @type {HTMLInputElement} */ (e.target).value);
+			ambienceVolVal.innerText = `${Math.round(vol * 100)}%`;
+			soundEngine.setVolumes({ ambience: vol });
+			setCookie("mw_ambience_vol", vol);
+		});
+	}
+
+	if (adaptiveMusicCheckbox) {
+		adaptiveMusicCheckbox.checked = soundEngine.isAdaptiveScoreEnabled();
+		adaptiveMusicCheckbox.addEventListener("change", (e) => {
+			const enabled = /** @type {HTMLInputElement} */ (e.target).checked;
+			soundEngine.setAdaptiveScoreEnabled(enabled);
+			setCookie("mw_adaptive_music", enabled ? "true" : "false");
+		});
+	}
 
 	muteBtn.addEventListener("click", () => {
 		isMuted = !isMuted;
+		soundEngine.setMuted(isMuted);
 		muteBtn.innerText = isMuted ? "Sound: off" : "Sound: on";
 		muteBtn.setAttribute("aria-pressed", String(isMuted));
 
 		if (!audioCtx) return;
 
-		if (isMuted) {
-			if (bgMusicGain)
-				bgMusicGain.gain.setTargetAtTime(0, audioCtx.currentTime, 0.1);
-			if (warAmbianceGain)
-				warAmbianceGain.gain.setTargetAtTime(0, audioCtx.currentTime, 0.1);
-		} else {
-			const savedVol = getCookie("mw_music_vol");
-			const musicVol = savedVol !== "" ? parseFloat(savedVol) : 0.15;
-			if (bgMusicGain)
-				bgMusicGain.gain.setTargetAtTime(musicVol, audioCtx.currentTime, 0.1);
-			if (warAmbianceGain && isSimulating()) {
-				warAmbianceGain.gain.setTargetAtTime(0.05, audioCtx.currentTime, 0.1);
-			}
+		if (!isMuted && warAmbianceGain && isSimulating()) {
+			warAmbianceGain.gain.setTargetAtTime(0.85, audioCtx.currentTime, 0.15);
 		}
 	});
 }

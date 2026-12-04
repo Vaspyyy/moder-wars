@@ -1,6 +1,7 @@
 /** Browser presentation for domain events; the simulation never reads the DOM. */
 export function createConflictPresentation(runtime) {
 	function presentCapitulation(country) {
+		runtime.playCapitulationSound?.();
 		runtime.statusText.innerText = `${country.name} HAS CAPITULATED`;
 		runtime.treatyMsg.innerText = "NATION ANNEXED";
 		document.getElementById("treaty-status").innerText =

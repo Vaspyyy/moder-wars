@@ -1,11 +1,12 @@
 {
 	"name": "modern-wars",
-	"version": "0.28.7",
+	"version": "1.0.0",
 	"private": true,
 	"type": "module",
 	"scripts": {
 		"dev": "vite --host 127.0.0.1",
 		"build": "vite build",
+		"build:wasm": "cd web-sim && cargo build --target wasm32-unknown-unknown --release && mkdir -p ../assets/wasm && cp target/wasm32-unknown-unknown/release/mw_web_sim.wasm ../assets/wasm/mw_web_sim.wasm",
 		"preview": "vite preview --host 127.0.0.1",
 		"typecheck": "tsc --noEmit && tsc -p tsconfig.js.json && tsc -p tsconfig.workers.json",
 		"lint": "biome check .",
@@ -13,8 +14,7 @@
 		"smoke": "node scripts/modernization-smoke.mjs"
 	},
 	"dependencies": {
-		"jszip": "3.10.1",
-		"pixi.js": "8.22.0"
+		"jszip": "3.10.1"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.4.13",

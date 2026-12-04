@@ -84,11 +84,13 @@ export function createMenuControls(runtime) {
 			if (runtime.viewMode === "POLITICAL") {
 				runtime.viewMode = "FLAG";
 				runtime.viewModeBtn.innerText = "FLAG VIEW";
-				runtime.viewModeBtn.style.background = "#8e44ad";
+				runtime.viewModeBtn.dataset.mode = "flag";
+				runtime.viewModeBtn.style.background = "";
 			} else {
 				runtime.viewMode = "POLITICAL";
 				runtime.viewModeBtn.innerText = "POLITICAL";
-				runtime.viewModeBtn.style.background = "#3498db";
+				runtime.viewModeBtn.dataset.mode = "political";
+				runtime.viewModeBtn.style.background = "";
 			}
 
 			// When switching view modes mid‑war, force a fresh recompute of country
@@ -395,11 +397,14 @@ export function createMenuControls(runtime) {
 				runtime.gameState === "PEACE_SELECT_2"
 			) {
 				// Double click/cancel to just do a global peace
-				showConfirm("Sign global white peace for all remaining combatants?", {
-					title: "Diplomacy",
-					okLabel: "Sign peace",
-					cancelLabel: "Keep fighting",
-				}).then((accepted) => {
+				showConfirm(
+					"Sign global peace treaty at current frontlines for all remaining combatants?",
+					{
+						title: "Diplomacy",
+						okLabel: "Sign peace",
+						cancelLabel: "Keep fighting",
+					},
+				).then((accepted) => {
 					// Escape may already have resumed the war, or the war may have ended.
 					if (!runtime.gameState.startsWith("PEACE_SELECT_")) return;
 					if (accepted) {
@@ -471,7 +476,6 @@ export function createMenuControls(runtime) {
 			runtime.settingsController.apply({
 				"map-res-select": "110m",
 				"grid-res-select": "0.15",
-				"unit-limit-select": "100",
 				"disable-country-gradient-checkbox": true,
 				"disable-mountains-checkbox": true,
 			});
@@ -485,7 +489,6 @@ export function createMenuControls(runtime) {
 			runtime.settingsController.apply({
 				"map-res-select": "50m",
 				"grid-res-select": "0.1",
-				"unit-limit-select": "250",
 				"disable-country-gradient-checkbox": false,
 				"disable-mountains-checkbox": false,
 			});
@@ -691,6 +694,15 @@ export function createMenuControls(runtime) {
 						runtime.map.fitBounds(bounds, { animate: false }),
 				}),
 			);
+	}
+
+	/** Flashpoint bookmark cards: load Modern World 2026 with a ready line-up. */
+	function bindFlashpointCards() {
+		for (const card of document.querySelectorAll("[data-flashpoint]")) {
+			const id = /** @type {HTMLElement} */ (card).dataset.flashpoint;
+			/** @type {HTMLElement} */ (card).onclick = () =>
+				selectScenario(card.id, () => runtime.launchFlashpoint(id));
+		}
 	}
 
 	function bindChoiceModernDayClick() {
@@ -912,6 +924,7 @@ export function createMenuControls(runtime) {
 		bindEnterScenarioBtnClick,
 		bindScrollerChoiceModernClick,
 		bindScrollerChoiceUkraine2023Click,
+		bindFlashpointCards,
 		bindChoiceModernDayClick,
 		bindCancelConquestChoiceClick,
 		bindCloseReleaseModalBtnClick,

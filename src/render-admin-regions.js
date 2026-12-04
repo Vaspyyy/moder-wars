@@ -133,27 +133,24 @@ export function drawAdminRegions(frame) {
 	const drawing = this._adminRegionDrawing;
 	const { ctx } = frame;
 	ctx.save();
-	ctx.setLineDash([6, 3]);
-	ctx.lineWidth = 2.6;
-	ctx.strokeStyle = "rgba(14, 22, 29, 0.8)";
-	ctx.stroke(drawing.outline);
-	ctx.lineWidth = 1.2;
-	ctx.strokeStyle = "rgba(235, 241, 245, 0.85)";
+	ctx.setLineDash([4, 4]);
+	ctx.lineWidth = 0.8;
+	ctx.strokeStyle = "rgba(218, 204, 172, 0.22)";
 	ctx.stroke(drawing.outline);
 	ctx.setLineDash([]);
-	if (frame.showLabels !== false && frame.currentZoom >= 5.3) {
+	if (frame.showLabels !== false && frame.currentZoom >= 5.8) {
 		const language = getLanguage();
 		if (drawing.language !== language) {
 			drawing.labels = placeLabels(drawing, frame, language);
 			drawing.language = language;
 		}
-		ctx.font = "500 10px sans-serif";
+		ctx.font = 'italic 600 9.5px "Playfair Display", Georgia, serif';
 		ctx.textAlign = "center";
 		ctx.textBaseline = "middle";
 		ctx.lineJoin = "round";
-		ctx.lineWidth = 3;
-		ctx.strokeStyle = "rgba(12, 20, 28, 0.8)";
-		ctx.fillStyle = "rgba(225, 234, 240, 0.9)";
+		ctx.lineWidth = 2.0;
+		ctx.strokeStyle = "rgba(10, 9, 7, 0.72)";
+		ctx.fillStyle = "rgba(222, 212, 188, 0.54)";
 		for (const { text, point } of drawing.labels) {
 			ctx.strokeText(text, point.x, point.y);
 			ctx.fillText(text, point.x, point.y);

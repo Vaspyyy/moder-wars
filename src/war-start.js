@@ -20,16 +20,127 @@ export function createWarStart(runtime) {
 	}
 
 	/**
+	 * Build a de-jure → current-sovereign ownership table so annexed territory
+	 * proportionally scales a nation's population, standing military, and division count,
+	 * while rump states that lost land shrink proportionally.
+	 */
+	function buildEffectiveDemographics() {
+		const ctrl = runtime.worldControlMap;
+		const dej = runtime.deJureMap;
+		const land = runtime.landMask;
+		const metaList = runtime.countryMetadata;
+		if (!ctrl?.length || !dej?.length || !metaList?.length) {
+			return null;
+		}
+		const maxId = metaList.length + 1;
+		const deJureTotals = new Int32Array(maxId);
+		/** @type {Map<number, Map<number, number>>} */
+		const heldByOwner = new Map();
+
+		for (let i = 0; i < ctrl.length; i++) {
+			if (land && land[i] === 0) continue;
+			const d = dej[i];
+			const o = ctrl[i];
+			if (d <= 0 || d >= maxId) continue;
+			deJureTotals[d]++;
+			if (o > 0 && o < maxId) {
+				let byDeJure = heldByOwner.get(o);
+				if (!byDeJure) {
+					byDeJure = new Map();
+					heldByOwner.set(o, byDeJure);
+				}
+				byDeJure.set(d, (byDeJure.get(d) || 0) + 1);
+			}
+		}
+
+		// Preserve each country's original base population once so repeated annexations never double-count
+		for (let i = 0; i < metaList.length; i++) {
+			const m = metaList[i];
+			if (m && m.basePop == null && m.pop != null) {
+				m.basePop = m.pop;
+			}
+		}
+
+		function getEffectivePopulation(countryId) {
+			const meta = metaList[countryId - 1];
+			const byDeJure = heldByOwner.get(countryId);
+			if (!byDeJure || byDeJure.size === 0) {
+				return meta?.basePop ?? meta?.pop ?? 0;
+			}
+			let totalPop = 0;
+			for (const [d, held] of byDeJure.entries()) {
+				const dTotal = deJureTotals[d];
+				if (dTotal <= 0) continue;
+				const frac = Math.min(1, held / dTotal);
+				const dMeta = metaList[d - 1];
+				const dPop = dMeta?.basePop ?? dMeta?.pop ?? 0;
+				if (dPop > 0) totalPop += dPop * frac;
+			}
+			return Math.round(totalPop);
+		}
+
+		function getEffectiveRealPersonnel(countryId, date) {
+			const meta = metaList[countryId - 1];
+			if (!meta) return 0;
+			const ownObserved =
+				getCountryForceProfile(meta, date).personnel?.value || 0;
+			const byDeJure = heldByOwner.get(countryId);
+			if (!byDeJure || byDeJure.size === 0) {
+				return ownObserved;
+			}
+			let totalPersonnel = 0;
+			let hasRealData = ownObserved > 0;
+			for (const [d, held] of byDeJure.entries()) {
+				const dTotal = deJureTotals[d];
+				if (dTotal <= 0) continue;
+				const frac = Math.min(1, held / dTotal);
+				const dMeta = metaList[d - 1];
+				if (!dMeta) continue;
+				const dObs = getCountryForceProfile(dMeta, date).personnel?.value || 0;
+				if (d === countryId) {
+					if (dObs > 0) {
+						totalPersonnel += dObs * frac;
+						hasRealData = true;
+					}
+				} else {
+					// Annexed territories integrate at 90% standing military efficiency;
+					// if the annexed nation lacks World Bank force data, derive from its population.
+					if (dObs > 0) {
+						totalPersonnel += dObs * frac * 0.9;
+						hasRealData = true;
+					} else {
+						const dPop = dMeta.basePop ?? dMeta.pop ?? 0;
+						if (dPop > 0 && hasRealData) {
+							totalPersonnel += dPop * frac * 0.0045;
+						}
+					}
+				}
+			}
+			return hasRealData ? Math.round(totalPersonnel) : 0;
+		}
+
+		return { getEffectivePopulation, getEffectiveRealPersonnel };
+	}
+
+	/**
 	 * Scale a country's starting formations to its real active personnel
-	 * (World Bank / IISS, latest observation at or before the scenario date).
+	 * (World Bank / IISS, latest observation at or before the scenario date),
+	 * scaled by any annexed or lost de-jure territories.
 	 * Returns the personnel applied, or 0 when the country has no data and
 	 * keeps the default per-formation strength.
 	 */
-	function applyRealForcePersonnel(countryId, formations, date) {
+	function applyRealForcePersonnel(
+		countryId,
+		formations,
+		date,
+		demographics = null,
+	) {
 		if (!formations || formations.length === 0) return 0;
 		const meta = runtime.countryMetadata[countryId - 1];
 		if (!meta) return 0;
-		const observed = getCountryForceProfile(meta, date).personnel?.value;
+		const observed = demographics
+			? demographics.getEffectiveRealPersonnel(countryId, date)
+			: getCountryForceProfile(meta, date).personnel?.value;
 		if (!(observed > 0)) return 0;
 		const target = Math.max(
 			formations.length * MIN_REAL_FORMATION_PERSONNEL,
@@ -449,7 +560,8 @@ export function createWarStart(runtime) {
 		runtime.viewMode = "POLITICAL";
 		if (runtime.viewModeBtn) {
 			runtime.viewModeBtn.innerText = "POLITICAL";
-			runtime.viewModeBtn.style.background = "#3498db";
+			runtime.viewModeBtn.dataset.mode = "political";
+			runtime.viewModeBtn.style.background = "";
 		}
 		if (
 			runtime.influenceLayer &&
@@ -579,10 +691,16 @@ export function createWarStart(runtime) {
 				}
 			}
 		}
-		// Efficient spawn based on pre-collected indices
+		// Efficient spawn based on pre-collected indices & annexed demographics
+		const spawnForceDataDate = getForceDataDate();
+		const effectiveDemographics = buildEffectiveDemographics();
+		const targetSoldiersPerFlag = Math.max(
+			350,
+			Math.round(runtime.CONFIG.UNIT_TO_SOLDIER_RATIO * 1.4),
+		);
 
 		runtime.sides.forEach((side, sideIdx) => {
-			// Track how many units this side already has so we can enforce CONFIG.MAX_UNITS_PER_SIDE strictly.
+			// Track how many units this side already has so we respect the engine safety ceiling.
 			let sideCurrentUnits = runtime.units.filter(
 				(u) => u.sideIndex === sideIdx,
 			).length;
@@ -592,27 +710,51 @@ export function createWarStart(runtime) {
 				const fronts = frontlineIndices.get(c.id);
 				if (!theaterIndices || theaterIndices.length === 0) return;
 
-				// Diminishing Density: Large countries have lower unit density to prevent overcrowding
-				const sizeFactor = Math.max(1, theaterIndices.length / 1500);
-				const densityScale = 1.0 / sizeFactor ** 0.45;
+				// Diminishing Density: Large countries still get dense fronts without overflowing memory
+				const sizeFactor = Math.max(1, theaterIndices.length / 2200);
+				const densityScale = 1.0 / sizeFactor ** 0.35;
 
-				const fullDesiredCount = Math.floor(
+				const areaDesiredCount = Math.floor(
 					theaterIndices.length *
 						runtime.CONFIG.UNIT_DENSITY_FACTOR *
 						densityScale,
 				);
+				const meta = runtime.countryMetadata[c.id - 1];
+				const observedPersonnel = effectiveDemographics
+					? effectiveDemographics.getEffectiveRealPersonnel(
+							c.id,
+							spawnForceDataDate,
+						)
+					: meta
+						? getCountryForceProfile(meta, spawnForceDataDate).personnel
+								?.value || 0
+						: 0;
+				if (meta && effectiveDemographics) {
+					const effPop = effectiveDemographics.getEffectivePopulation(c.id);
+					if (effPop > 0) meta.pop = effPop;
+				}
+				const manpowerDesiredCount =
+					observedPersonnel > 0
+						? Math.round(observedPersonnel / targetSoldiersPerFlag)
+						: 0;
 				const standingFloor = Math.max(
 					runtime.AI_MOBILIZATION.INITIAL_SPAWN_MIN,
-					Math.floor((c.startingUnitsFloor || 3) * 0.67),
+					Math.floor((c.startingUnitsFloor || 4) * 1.25),
 				);
-				let desiredCount = Math.floor(
-					fullDesiredCount * runtime.AI_MOBILIZATION.INITIAL_SPAWN_FRAC,
-				);
-				desiredCount = Math.max(standingFloor, desiredCount);
-				desiredCount = Math.min(
-					desiredCount,
-					Math.max(standingFloor, fullDesiredCount),
-				);
+				let desiredCount =
+					manpowerDesiredCount > 0
+						? Math.min(3500, Math.max(standingFloor, manpowerDesiredCount))
+						: Math.min(2500, Math.max(standingFloor, areaDesiredCount));
+				if (fronts && fronts.length > 0) {
+					// Ensure major fronts have unbroken shoulder-to-shoulder coverage
+					const frontFloor = Math.min(
+						Math.max(standingFloor, Math.floor(fronts.length * 0.45)),
+						manpowerDesiredCount > 0
+							? Math.max(desiredCount, 48)
+							: desiredCount,
+					);
+					desiredCount = Math.max(desiredCount, frontFloor);
+				}
 
 				const remainingCap = Math.max(
 					0,
@@ -627,22 +769,33 @@ export function createWarStart(runtime) {
 					return cIdx !== -1 && runtime.landMask[cIdx] !== 0;
 				});
 
+				// Allocate ~78% of brigades evenly shoulder-to-shoulder along the entire front,
+				// keeping ~22% as operational depth around cities and rear staging areas.
+				const frontShare =
+					fronts && fronts.length > 0
+						? Math.round(
+								count *
+									Math.max(
+										0.75,
+										runtime.AI_MOBILIZATION.START_FROM_FRONT_CHANCE,
+									),
+							)
+						: 0;
+
 				for (let j = 0; j < count; j++) {
-					// At war start, spread units along the frontline with city preference.
 					let fromFront = false;
 					let fData;
 
-					if (
-						fronts &&
-						fronts.length > 0 &&
-						Math.random() < runtime.AI_MOBILIZATION.START_FROM_FRONT_CHANCE
-					) {
-						// Cycle-based frontline distribution
-						const fIdx = j % fronts.length;
+					if (j < frontShare && fronts && fronts.length > 0) {
+						// Evenly strided across the ENTIRE frontline from end to end!
+						const fIdx = Math.min(
+							fronts.length - 1,
+							Math.floor(((j + 0.5) * fronts.length) / Math.max(1, frontShare)),
+						);
 						fData = fronts[fIdx];
 						fromFront = true;
 					} else {
-						// Prefer spawning near friendly cities if available
+						// Rear operational reserve around friendly cities or interior territory
 						if (friendlyCities.length > 0) {
 							const pick =
 								friendlyCities[
@@ -726,6 +879,7 @@ export function createWarStart(runtime) {
 					c.id,
 					startFormationsByCountry.get(c.id),
 					forceDataDate,
+					effectiveDemographics,
 				);
 			}
 		});
@@ -906,9 +1060,11 @@ export function createWarStart(runtime) {
 			for (const [countryId, _cellArr] of countryIndices) {
 				const sIdx2 = countryToSideMap.get(countryId);
 				if (sIdx2 === sIdx) {
-					const meta = runtime.countryMetadata[countryId - 1];
-					if (meta?.pop) {
-						populationPool += meta.pop;
+					const effPop = effectiveDemographics
+						? effectiveDemographics.getEffectivePopulation(countryId)
+						: runtime.countryMetadata[countryId - 1]?.pop || 0;
+					if (effPop > 0) {
+						populationPool += effPop;
 					}
 				}
 			}
@@ -1261,6 +1417,7 @@ export function createWarStart(runtime) {
 		_startWarInner,
 		activateCountryMidWar,
 		applyRealForcePersonnel,
+		buildEffectiveDemographics,
 		getForceDataDate,
 	};
 }

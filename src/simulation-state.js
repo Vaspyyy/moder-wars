@@ -1,6 +1,4 @@
 import { CONFIG } from "./config.js";
-import { createDeterministicJobQueue } from "./simulation-jobs.js";
-import { createTacticalGrid } from "./tactical-grid.js";
 
 /**
  * One simulation owns these buffers, plans and caches. No UI references cross this boundary.
@@ -46,10 +44,7 @@ export function createSimulationState(initial = {}) {
 	state._territoryLedger = null;
 	state.dominantSideMap = undefined;
 	state.sideInfluenceMaps = undefined;
-	state._simulationJobs = createDeterministicJobQueue({
-		itemBudget: 160_000,
-		maxItemsPerJobTurn: 80_000,
-	});
+	state._simulationJobs = null;
 	state._territoryLedgerDecisionTick = Number.NEGATIVE_INFINITY;
 	state.sideSoldiers = new Float64Array(state.MAX_SIDES);
 	state.unitSpatialHash = new Map();
@@ -59,7 +54,7 @@ export function createSimulationState(initial = {}) {
 	);
 	state.UNIT_HASH_CELL_SIZE = 2.5;
 	state._unitLiveGeneration = 0;
-	state._tacticalGrid = createTacticalGrid({ cellSize: 0.6 });
+	state._tacticalGrid = null;
 	state.frontlineFieldTick = -999;
 	state.FRONTLINE_FIELD_UPDATE_INTERVAL = 150;
 	state._frontlinePolyTick = -999;
