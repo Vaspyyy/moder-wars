@@ -238,6 +238,11 @@ await client.edit(() => {
 	});
 });
 assert.ok(client.active, "edit resumes WASM worker cleanly");
+assert.equal(
+	runtime._simTickCount,
+	10,
+	"the resumed war keeps its clock (5 ticks, edit, 5 more)",
+);
 
 // Gamma intervenes on Alpha's side: its land joins the war zone and it musters at once.
 assert.equal(client.joinWar(3, 0, 60_000), true);
@@ -305,4 +310,28 @@ assert.ok(recording.bytes > 0 && recording.bytes < 64 * 1024);
 
 client.stop();
 assert.equal(client.active, false);
+
+// A fresh client on a new war: edits resume the clock, a full stop starts over.
+for (let y = 5; y < 15; y++) {
+	for (let x = 10; x < 30; x++) landMask[y * gridWidth + x] = 2;
+}
+runtime.gameState = "SIMULATING";
+const second = createSimulationClient(runtime, {
+	workerFactory: createMockWorker,
+});
+await second.start();
+assert.equal(runtime._simTickCount, 5, "a new war starts at its first ticks");
+await second.edit(() => {});
+assert.equal(runtime._simTickCount, 10, "an edit resumes the same war");
+await second.edit(() => {});
+assert.equal(runtime._simTickCount, 15, "every edit keeps counting");
+await second.suspend();
+second.stop();
+await second.start();
+assert.equal(
+	runtime._simTickCount,
+	5,
+	"after a full stop the next war does not inherit the old clock",
+);
+second.stop();
 console.log("WASM simulation client smoke passed");

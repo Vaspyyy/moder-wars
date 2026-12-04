@@ -115,6 +115,11 @@ export interface WasmInitPayload {
 	bases: WasmBaseInit[];
 	sideManpower: WasmSideManpowerInit[];
 	units: WasmUnitInit[];
+	/**
+	 * Engine state saved by the previous handoff of the same war, followed by
+	 * `[unitCount, kind...]` for `units` (kind > 3 keeps the doctrine roll).
+	 */
+	continuity?: Float64Array | null;
 }
 
 export interface WasmControlPatch {
@@ -165,9 +170,14 @@ export interface WasmHandoffState {
 	sideStats: Float64Array;
 	countryStats: Uint32Array;
 	events: Int32Array;
+	/** Clock, side pools and war economy for resuming the same war (see `continuity`). */
+	continuity: Float64Array;
 }
 
 interface WasmExports {
+	mw_export_continuity?(): number;
+	mw_continuity_ptr?(len: number): number;
+	mw_import_continuity?(len: number): number;
 	memory: WebAssembly.Memory;
 	mw_world_create(w: number, h: number, res: number, seed: bigint): number;
 	mw_owner_ptr(): number;
@@ -366,6 +376,7 @@ export function collectHandoffTransferables(
 		handoff.sideStats.buffer,
 		handoff.countryStats.buffer,
 		handoff.events.buffer,
+		handoff.continuity.buffer,
 	];
 }
 
@@ -498,6 +509,20 @@ export class WasmSimulationEngine {
 		}
 
 		ex.mw_finalize_init();
+
+		// Resuming the same war after a handoff: restore its clock, pools and economy.
+		const continuity = payload.continuity;
+		if (
+			continuity?.length &&
+			typeof ex.mw_continuity_ptr === "function" &&
+			typeof ex.mw_import_continuity === "function"
+		) {
+			const ptr = ex.mw_continuity_ptr(continuity.length);
+			new Float64Array(ex.memory.buffer, ptr, continuity.length).set(
+				continuity,
+			);
+			ex.mw_import_continuity(continuity.length);
+		}
 	}
 
 	step(ticks = 1): number {
@@ -752,6 +777,15 @@ export class WasmSimulationEngine {
 		const events = evLen
 			? new Int32Array(mem, ex.mw_events_ptr(), evLen).slice()
 			: new Int32Array(0);
+		let continuity = new Float64Array(0);
+		if (
+			typeof ex.mw_export_continuity === "function" &&
+			typeof ex.mw_continuity_ptr === "function"
+		) {
+			const n = ex.mw_export_continuity();
+			const ptr = ex.mw_continuity_ptr(n);
+			continuity = new Float64Array(ex.memory.buffer, ptr, n).slice();
+		}
 		ex.mw_clear_dirty();
 		ex.mw_clear_events();
 		return {
@@ -763,6 +797,7 @@ export class WasmSimulationEngine {
 			sideStats,
 			countryStats,
 			events,
+			continuity,
 		};
 	}
 }

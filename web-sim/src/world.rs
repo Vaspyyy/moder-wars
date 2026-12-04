@@ -205,7 +205,15 @@ pub struct World {
     pocket_wipe_acc_lat: f32,
     pocket_wipe_acc_lng: f32,
     pocket_wipe_acc_n: u32,
+    /// Exchange buffer for `export_continuity` / `import_continuity` (JS handoffs).
+    pub continuity_buf: Vec<f64>,
 }
+
+/// Layout version of the continuity buffer exchanged across JS handoffs.
+pub const CONTINUITY_VERSION: f64 = 1.0;
+const CONTINUITY_HEADER: usize = 6;
+const CONTINUITY_SIDE_FIELDS: usize = 6;
+const CONTINUITY_COUNTRY_FIELDS: usize = 14;
 
 impl World {
     pub fn new(width: usize, height: usize, grid_res: f32, seed: u64) -> Self {
@@ -261,6 +269,7 @@ impl World {
             pocket_wipe_acc_lat: 0.0,
             pocket_wipe_acc_lng: 0.0,
             pocket_wipe_acc_n: 0,
+            continuity_buf: Vec::new(),
         }
     }
 
@@ -588,6 +597,132 @@ impl World {
             let base_prod = Self::equipment_production(c.pop, 1.0);
             c.equipment = base_prod * 45.0;
         }
+    }
+
+    /// Engine state that must survive a JS handoff (God Mode, mid-war edits): the war clock,
+    /// side manpower pools and every nation's casualties and war economy. Maps and units
+    /// travel through the regular handoff; unit archetypes are appended by JS on resume.
+    pub fn export_continuity(&self) -> Vec<f64> {
+        let mut out = Vec::with_capacity(
+            CONTINUITY_HEADER
+                + MAX_SIDES * CONTINUITY_SIDE_FIELDS
+                + 1
+                + self.countries.len() * CONTINUITY_COUNTRY_FIELDS,
+        );
+        out.extend_from_slice(&[
+            CONTINUITY_VERSION,
+            self.tick as f64,
+            self.last_capitulation_tick as f64,
+            self.last_treaty_tick as f64,
+            self.last_pocket_event_tick as f64,
+            MAX_SIDES as f64,
+        ]);
+        for s in 0..MAX_SIDES {
+            out.extend_from_slice(&[
+                self.side_soldiers[s],
+                self.initial_side_soldiers[s],
+                self.side_recruitable[s],
+                self.side_casualties[s],
+                self.side_prev_cells[s] as f64,
+                self.side_war_phase[s] as f64,
+            ]);
+        }
+        out.push(self.countries.len() as f64);
+        for c in &self.countries {
+            out.extend_from_slice(&[
+                c.id as f64,
+                c.side as f64,
+                if c.active { 1.0 } else { 0.0 },
+                c.casualties as f64,
+                if c.capital_lost { 1.0 } else { 0.0 },
+                c.capital_fall_tick as f64,
+                c.doctrine as f64,
+                c.industry as f64,
+                c.initial_industry,
+                c.equipment as f64,
+                c.fuel as f64,
+                c.war_support as f64,
+                c.last_casualties as f64,
+                c.initial_cells as f64,
+            ]);
+        }
+        out
+    }
+
+    /// Restore `export_continuity` output after `finalize_init` of a resumed war. Optional
+    /// trailing data `[unit_count, kind...]` restores unit archetypes in spawn order (a kind
+    /// above 3 keeps the doctrine roll, e.g. for units added during the edit). Side membership
+    /// comes from the new payload, so edits made during the handoff win. Returns false on a
+    /// malformed buffer, leaving the fresh state untouched.
+    pub fn import_continuity(&mut self, data: &[f64]) -> bool {
+        if data.len() < CONTINUITY_HEADER || data[0] != CONTINUITY_VERSION {
+            return false;
+        }
+        let sides = data[5] as usize;
+        let mut at = CONTINUITY_HEADER;
+        let sides_end = at + sides * CONTINUITY_SIDE_FIELDS;
+        if data.len() <= sides_end {
+            return false;
+        }
+        let countries = data[sides_end] as usize;
+        let countries_end = sides_end + 1 + countries * CONTINUITY_COUNTRY_FIELDS;
+        if data.len() < countries_end {
+            return false;
+        }
+        self.tick = data[1] as u32;
+        self.last_capitulation_tick = data[2] as u32;
+        self.last_treaty_tick = data[3] as u32;
+        self.last_pocket_event_tick = data[4] as u32;
+        for s in 0..sides.min(MAX_SIDES) {
+            let f = &data[at..at + CONTINUITY_SIDE_FIELDS];
+            self.side_soldiers[s] = f[0];
+            self.initial_side_soldiers[s] = f[1];
+            self.side_recruitable[s] = f[2];
+            self.side_casualties[s] = f[3];
+            self.side_prev_cells[s] = f[4] as u32;
+            self.side_war_phase[s] = f[5] as u8;
+            at += CONTINUITY_SIDE_FIELDS;
+        }
+        at = sides_end + 1;
+        for _ in 0..countries {
+            let f = &data[at..at + CONTINUITY_COUNTRY_FIELDS];
+            at += CONTINUITY_COUNTRY_FIELDS;
+            let uid = f[0] as usize;
+            if uid == 0 || uid >= self.country_slot.len() {
+                continue;
+            }
+            let slot = self.country_slot[uid];
+            if slot == u16::MAX {
+                continue; // capitulated earlier or removed during the edit
+            }
+            let c = &mut self.countries[slot as usize];
+            c.casualties = f[3] as u64;
+            c.capital_lost = f[4] != 0.0;
+            c.capital_fall_tick = f[5] as u32;
+            c.doctrine = f[6] as u8;
+            c.industry = f[7] as f32;
+            c.initial_industry = f[8];
+            c.equipment = f[9] as f32;
+            c.fuel = f[10] as f32;
+            c.war_support = f[11] as f32;
+            c.last_casualties = f[12] as u64;
+            if f[13] > 0.0 {
+                c.initial_cells = f[13] as u32;
+            }
+        }
+        if data.len() > countries_end && data[countries_end] as usize == self.units.len() {
+            let units = data[countries_end] as usize;
+            let kinds = &data[countries_end + 1..];
+            for (i, &k) in kinds.iter().take(units).enumerate() {
+                if i < self.units.len() && (0.0..=3.0).contains(&k) {
+                    self.units.set_kind(i, k as u8);
+                }
+            }
+        }
+        self.refresh_cities_and_coarse_units();
+        self.units.pack_render_buffer(self.nominal_personnel);
+        self.pack_stats();
+        true
     }
 
     /// A neutral nation enters the running war on `side` (AI intervention). Its land joins the
@@ -2685,6 +2820,54 @@ mod tests {
         assert_eq!(w.side_recruitable[1], before + 25_000.0);
         assert!(w.countries[1].equipment > eq_before);
         assert_eq!(w.countries[1].fuel, 40.0);
+    }
+
+    #[test]
+    fn continuity_survives_a_handoff() {
+        let mut a = make_two_country_world(21);
+        a.step_ticks(120);
+        assert!(
+            a.countries.iter().any(|c| c.casualties > 0),
+            "fighting happened"
+        );
+        let saved = a.export_continuity();
+        let kinds: Vec<f64> = (0..a.units.len()).map(|i| a.units.kind[i] as f64).collect();
+
+        // The resumed war is a fresh world built from the handoff, like the JS client does.
+        let mut b = make_two_country_world(99);
+        assert_eq!(b.tick, 0);
+        let mut data = saved.clone();
+        data.push(kinds.len() as f64);
+        data.extend_from_slice(&kinds);
+        assert!(b.import_continuity(&data));
+        assert_eq!(b.tick, a.tick, "the war clock continues");
+        assert_eq!(b.side_recruitable, a.side_recruitable);
+        assert_eq!(b.side_casualties, a.side_casualties);
+        for (ca, cb) in a.countries.iter().zip(&b.countries) {
+            assert_eq!(ca.casualties, cb.casualties);
+            assert_eq!(ca.war_support, cb.war_support);
+            assert_eq!(ca.equipment, cb.equipment);
+            assert_eq!(ca.doctrine, cb.doctrine);
+        }
+        let n = kinds.len().min(b.units.len());
+        for i in 0..n {
+            assert_eq!(
+                b.units.kind[i] as f64, kinds[i],
+                "unit {i} keeps its archetype"
+            );
+        }
+        b.step_ticks(10);
+        assert_eq!(b.tick, a.tick + 10);
+
+        assert!(!b.import_continuity(&[]), "malformed buffers are refused");
+        assert!(
+            !b.import_continuity(&[2.0, 0.0, 0.0, 0.0, 0.0, 8.0]),
+            "wrong version refused"
+        );
+        assert!(
+            !b.import_continuity(&saved[..10]),
+            "truncated buffers are refused"
+        );
     }
 
     #[test]

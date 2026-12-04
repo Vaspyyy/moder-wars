@@ -214,6 +214,35 @@ pub extern "C" fn mw_lend_lease(side: u32, manpower: f64, equipment: f32, fuel: 
     world_mut().lend_lease(side as usize, manpower, equipment, fuel);
 }
 
+/// Fill the continuity buffer with the current engine state; returns its length (f64s).
+#[unsafe(no_mangle)]
+pub extern "C" fn mw_export_continuity() -> u32 {
+    let w = world_mut();
+    w.continuity_buf = w.export_continuity();
+    w.continuity_buf.len() as u32
+}
+
+/// Resize the continuity buffer to `len` f64s and return it for JS to fill.
+#[unsafe(no_mangle)]
+pub extern "C" fn mw_continuity_ptr(len: u32) -> *mut f64 {
+    let w = world_mut();
+    if w.continuity_buf.len() < len as usize {
+        w.continuity_buf.resize(len as usize, 0.0);
+    }
+    w.continuity_buf.as_mut_ptr()
+}
+
+/// Restore the first `len` f64s of the continuity buffer (after `mw_finalize_init`).
+#[unsafe(no_mangle)]
+pub extern "C" fn mw_import_continuity(len: u32) -> u32 {
+    let w = world_mut();
+    let n = (len as usize).min(w.continuity_buf.len());
+    let data = core::mem::take(&mut w.continuity_buf);
+    let ok = w.import_continuity(&data[..n]);
+    w.continuity_buf = data;
+    if ok { 1 } else { 0 }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn mw_join_war(country_id: u32, side: u32, pop: f64, manpower: f64) -> u32 {
     world_mut().join_war(country_id as u16, side as usize, pop, manpower)

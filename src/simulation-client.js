@@ -39,7 +39,11 @@ function computeDayOfYear(date) {
 	return Math.min(365, Math.max(1, Math.round((month - 1) * 30.4375 + day)));
 }
 
-function buildWasmInitPayload(runtime) {
+/**
+ * @param {object} runtime
+ * @param {Float64Array | null} [continuity] engine state from the last handoff of this war
+ */
+function buildWasmInitPayload(runtime, continuity = null) {
 	const len = runtime.gridWidth * runtime.gridHeight;
 	const sovereign = new Uint16Array(runtime.worldControlMap.subarray(0, len));
 	const owner = new Uint16Array(len);
@@ -137,6 +141,21 @@ function buildWasmInitPayload(runtime) {
 		deployTicks: u.deployTimer || 0,
 	}));
 
+	// Resuming the same war: append `[unitCount, kind...]` so units keep their
+	// doctrine roll (255 = unknown, e.g. placed in God Mode, rolls afresh).
+	let resume = null;
+	if (continuity?.length) {
+		const srcUnits = runtime.units || [];
+		resume = new Float64Array(continuity.length + 1 + srcUnits.length);
+		resume.set(continuity);
+		resume[continuity.length] = srcUnits.length;
+		for (let i = 0; i < srcUnits.length; i++) {
+			const kind = srcUnits[i]?.kind;
+			resume[continuity.length + 1 + i] =
+				Number.isInteger(kind) && kind >= 0 && kind <= 3 ? kind : 255;
+		}
+	}
+
 	const payload = {
 		gridWidth: runtime.gridWidth,
 		gridHeight: runtime.gridHeight,
@@ -162,6 +181,7 @@ function buildWasmInitPayload(runtime) {
 		bases,
 		sideManpower,
 		units,
+		continuity: resume,
 	};
 
 	const transferables = [
@@ -172,6 +192,7 @@ function buildWasmInitPayload(runtime) {
 	];
 	if (terrainMask) transferables.push(terrainMask.buffer);
 	if (riverMask) transferables.push(riverMask.buffer);
+	if (resume) transferables.push(resume.buffer);
 
 	return { payload, transferables };
 }
@@ -250,6 +271,8 @@ export function createSimulationClient(
 	let nextRequest = 0;
 	let pendingEdits = 0;
 	let editGeneration = 0;
+	/** Engine state saved by the last handoff, used by the next start() of the same war. */
+	let resumeContinuity = null;
 	let presentationRevision = 0;
 	let pendingPresentationWorkMs = 0;
 	let controlSig = "";
@@ -793,6 +816,7 @@ export function createSimulationClient(
 				const countryId = bits & 0xffff;
 				const sideIndex = (bits >>> 16) & 0xf;
 				const flags = (bits >>> 20) & 0x7f;
+				const kind = (bits >>> 27) & 3;
 				const str = f32[i + 5];
 				restoredUnits.push({
 					id: i / 6 + 1,
@@ -804,9 +828,12 @@ export function createSimulationClient(
 					isAtSea: (flags & 1) !== 0,
 					isEncircled: (flags & 2) !== 0,
 					isAlpenjager: (flags & 8) !== 0,
+					kind,
 				});
 			}
 			runtime.units = restoredUnits;
+			// The next start() of this same war resumes from here.
+			resumeContinuity = state.continuity?.length ? state.continuity : null;
 			runtime._simTickCount = state.tick;
 			runtime.simFrameCount = state.tick * 2;
 			applyStatsFromArrays(state.sideStats, state.countryStats);
@@ -821,7 +848,11 @@ export function createSimulationClient(
 	}
 
 	function stop({ invalidateEdits = true } = {}) {
-		if (invalidateEdits) editGeneration++;
+		if (invalidateEdits) {
+			editGeneration++;
+			// A full stop ends this war: the next start() is a new one.
+			resumeContinuity = null;
+		}
 		active = false;
 		epoch++;
 		worker?.terminate();
@@ -886,7 +917,12 @@ export function createSimulationClient(
 		stop({ invalidateEdits: false });
 		const generation = epoch;
 		refreshSideLookup();
-		const { payload, transferables } = buildWasmInitPayload(runtime);
+		const continuity = resumeContinuity;
+		resumeContinuity = null;
+		const { payload, transferables } = buildWasmInitPayload(
+			runtime,
+			continuity,
+		);
 		controlSig = "";
 		active = true;
 
@@ -984,7 +1020,7 @@ export function createSimulationClient(
 				"Falling back to local WASM simulation:",
 				err?.message || err,
 			);
-			const fresh = buildWasmInitPayload(runtime);
+			const fresh = buildWasmInitPayload(runtime, continuity);
 			await startLocal(fresh.payload);
 		}
 	}
