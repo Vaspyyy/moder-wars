@@ -21,7 +21,7 @@ export const FLASHPOINTS = Object.freeze([
 			[44, 14],
 			[62, 48],
 		],
-		theme: "assets/audio/music/iron-front-advance.mp3",
+		theme: "assets/audio/music/winter-front.mp3",
 	},
 	{
 		id: "indo-pacific-2026",
@@ -36,7 +36,7 @@ export const FLASHPOINTS = Object.freeze([
 			[5, 98],
 			[46, 146],
 		],
-		theme: "assets/audio/music/theater-of-operations.mp3",
+		theme: "assets/audio/music/island-chain.mp3",
 	},
 	{
 		id: "korean-peninsula-2026",
@@ -51,7 +51,7 @@ export const FLASHPOINTS = Object.freeze([
 			[32, 118],
 			[44, 134],
 		],
-		theme: "assets/audio/music/theater-of-operations.mp3",
+		theme: "assets/audio/music/thirty-eighth-parallel.mp3",
 	},
 	{
 		id: "bloc-war-2026",
@@ -86,7 +86,7 @@ export const FLASHPOINTS = Object.freeze([
 			[10, -20],
 			[72, 150],
 		],
-		theme: "assets/audio/music/iron-front-advance.mp3",
+		theme: "assets/audio/music/bloc-war.mp3",
 	},
 ]);
 

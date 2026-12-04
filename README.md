@@ -4,7 +4,7 @@ A browser-based grand strategy war simulation played on a real-world map. Choose
 
 ## Status
 
-**Active development.** This is a dev build, so expect bugs, balance issues, rough UI, and incomplete systems.
+**Version 1.0.** The AI-only war observatory: a Rust/WebAssembly simulation, world reactions and peace conferences, war replays and a campaign chronicle. Balance is still being tuned, so expect rough edges.
 
 ## Running
 

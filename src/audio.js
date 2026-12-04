@@ -36,6 +36,13 @@ export const warMusicUrls = [
 	"assets/audio/music/theater-of-operations.mp3",
 ];
 export const bgMusicUrls = [...peaceMusicUrls, ...warMusicUrls];
+/** Dedicated Flow Music themes of the flashpoint bookmarks (src/bookmarks.js). */
+export const flashpointThemeUrls = [
+	"assets/audio/music/winter-front.mp3",
+	"assets/audio/music/island-chain.mp3",
+	"assets/audio/music/thirty-eighth-parallel.mp3",
+	"assets/audio/music/bloc-war.mp3",
+];
 
 export const warStartUrl = "assets/audio/war.wav";
 export const peaceUrl = "assets/audio/peace.wav";
@@ -65,6 +72,8 @@ export let bgMusicGain = null;
 // Track index currently playing from bgMusicUrls
 export let currentBgTrackIndex = null;
 export let customTrackUrl = null;
+/** A flashpoint's theme: it opens that war, then the war rotation continues. */
+let themeTrackUrl = null;
 /** @type {Promise<void> | null} */
 let customTrackRestore = null;
 export let warAmbianceSource = null;
@@ -153,7 +162,9 @@ const decodeAudioUrl = async (url) => {
 
 function getActivePlaylist() {
 	if (customTrackUrl) return [customTrackUrl];
-	if (currentAudioMood === "WAR" && warMusicUrls.length) return warMusicUrls;
+	if (currentAudioMood === "WAR" && warMusicUrls.length) {
+		return themeTrackUrl ? [themeTrackUrl, ...warMusicUrls] : warMusicUrls;
+	}
 	if (currentAudioMood === "PEACE" && peaceMusicUrls.length)
 		return peaceMusicUrls;
 	return bgMusicUrls;
@@ -344,7 +355,6 @@ export async function initAudio() {
 	}
 }
 
-let themeTrackUrl = null;
 /** A flashpoint bookmark's theme opens its war; null = a random war track. */
 export function setThemeTrack(url) {
 	themeTrackUrl = url || null;

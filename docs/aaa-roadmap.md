@@ -2,6 +2,8 @@
 
 > **Core Identity:** Modern Wars is an **AI-only Grand Strategy War Observatory** — a living geopolitical and military simulation built to be **watched for hours** like a Hearts of Iron IV / Victoria 3 spectator showcase. Human playable nation controls are explicitly deferred to a far-future milestone.
 
+> **Version 1.0 (2026-12-04)** ships the foundation and Phases 1–6 below. The far-future milestone is the only item left.
+
 ---
 
 ## Foundation Already Shipped (`v0.29.0`)
@@ -90,10 +92,10 @@
 > - **Timelapse recording** (`src/timelapse.js`): run-length encoded pre-war maps plus, every 15 ticks, only the cells whose holder changed (cells that flip back inside a step cost nothing), with per-side territory and casualties. Neighbouring steps merge when the 6 MB budget is hit. Measured: a 6,700-tick Russia–China war with 3 million cell flips records into **1.4 MB** at 0.003 ms per tick (`node scripts/bench-wasm-sim.mjs --timelapse`). The post-treaty map is the last step.
 > - **"Replay war" theater** (`src/timelapse-theater.js`): the map renderer draws the replay (`setReplayView`, incremental `applyDirtyCells`), with play/pause, 1×–8× speeds (a war plays in about 20 s at 1×), a scrubber, arrow keys, a ticking calendar, territory and casualty sparklines (hover readout, click to jump) and WebM export that composites map, labels and a date caption. The last 3 wars stay in memory.
 > - **Campaign Chronicle** (`src/chronicle.js`, `src/chronicle-view.js`, *Command → Chronicle*): every finished war is saved in `localStorage` per scenario (sides, casualties, territory change, outcome, treaty clauses, biggest encirclement, peak tension, world reactions, front-page headlines) with a great-powers land-share chart across the campaign and "Watch timelapse" for recent wars.
-> - **Flashpoints** (`src/bookmarks.js`): four painted bookmarks on the Modern World 2026 map, matched by ISO code: *Eastern Front 2026*, *Indo-Pacific 2026*, *Korean Peninsula 2026* and *Bloc War 2026* (NATO against Russia, China, North Korea and Iran). Each loads the map, lines up the sides, sets the date and camera, and opens its war with a theme from the existing soundtrack.
-> - **Deviations:** *1939 Europe* and *1962 Flashpoint* need historical border data that the repository does not have; *Korean Peninsula 2026* and *Bloc War 2026* take their places. The flashpoints reuse the two existing war tracks instead of new themes (Flow Music credits were not spent).
+> - **Flashpoints** (`src/bookmarks.js`): four painted bookmarks on the Modern World 2026 map, matched by ISO code: *Eastern Front 2026*, *Indo-Pacific 2026*, *Korean Peninsula 2026* and *Bloc War 2026* (NATO against Russia, China, North Korea and Iran). Each loads the map, lines up the sides, sets the date and camera, and opens its war with its own Google Flow Music (`lyria-3.5`) orchestral theme: *Winter Front*, *Island Chain*, *Thirty-Eighth Parallel* and *Bloc War* (`assets/audio/music/`, normalized to −14.5 LUFS like the rest of the soundtrack).
+> - **Deviation:** *1939 Europe* and *1962 Flashpoint* need historical border data that the repository does not have; *Korean Peninsula 2026* and *Bloc War 2026* take their places.
 >
-> **Still open:** dedicated flashpoint music, historical-border scenarios (1939, 1962), a replay of units and battles (the timelapse shows borders only), and saving timelapses across page reloads.
+> **Still open:** historical-border scenarios (1939, 1962), a replay of units and battles (the timelapse shows borders only), and saving timelapses across page reloads.
 
 ---
 

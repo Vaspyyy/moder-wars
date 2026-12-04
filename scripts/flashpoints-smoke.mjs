@@ -46,7 +46,7 @@ for (const fp of FLASHPOINTS) {
 	assert.ok(existsSync(new URL(fp.theme, root)), `${fp.title}: theme exists`);
 	assert.ok(
 		audio.includes(`"${fp.theme}"`),
-		`${fp.title}: theme is a war track`,
+		`${fp.title}: theme is listed in audio.js`,
 	);
 	assert.ok(
 		serviceWorker.includes(`"${fp.art}"`),
