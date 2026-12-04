@@ -1,6 +1,6 @@
-/** Paint admission depends on presentation time/data, never simulation ordering. */
+/** Paint admission runs at native display refresh (no 30 Hz throttle). */
 export function createPresentationScheduler({
-	intervalMs = 1000 / 30,
+	intervalMs = 0,
 	workBudgetMs = 12,
 	maxDeferralMs = 50,
 } = {}) {

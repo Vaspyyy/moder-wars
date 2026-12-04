@@ -67,6 +67,36 @@ assert.equal(warStart.applyRealForcePersonnel(1, [], "2023-01-01"), 0);
 runtime.gameTimeEnabled = false;
 assert.equal(warStart.getForceDataDate(), "2024-12-31");
 
+// Annexed territories scale effective population and standing military personnel.
+const annexRuntime = {
+	CONFIG: { UNIT_TO_SOLDIER_RATIO, UNIT_HEALTH: 100 },
+	gameTimeEnabled: false,
+	worldControlMap: new Uint16Array([1, 1, 1, 1, 1, 1, 1, 1]),
+	deJureMap: new Uint16Array([1, 1, 1, 1, 2, 2, 2, 2]),
+	landMask: new Uint8Array([1, 1, 1, 1, 1, 1, 1, 1]),
+	countryMetadata: [
+		{ id: 1, name: "Germany", iso2: "DE", pop: 83_000_000 },
+		{ id: 2, name: "Czechia", iso2: "CZ", pop: 10_500_000 },
+	],
+	setUnitFormationPersonnel(unit, personnel) {
+		unit.personnel = personnel;
+		return unit;
+	},
+};
+const annexWarStart = createWarStart(annexRuntime);
+const demo = annexWarStart.buildEffectiveDemographics();
+assert.ok(demo, "demographics table builds when maps exist");
+assert.equal(demo.getEffectivePopulation(1), 93_500_000);
+const deBase = getCountryForceProfile({ iso2: "DE" }, "2024-12-31").personnel
+	.value;
+const czBase = getCountryForceProfile({ iso2: "CZ" }, "2024-12-31").personnel
+	.value;
+assert.equal(
+	demo.getEffectiveRealPersonnel(1, "2024-12-31"),
+	Math.round(deBase + czBase * 0.9),
+	"annexed country contributes 90% of its standing force to occupier",
+);
+
 console.log(
-	"Real force personnel: dated World Bank lookup, exact war-start totals, small-military floor and no-data fallback passed",
+	"Real force personnel: dated World Bank lookup, exact war-start totals, annexed-territory scaling, small-military floor and no-data fallback passed",
 );

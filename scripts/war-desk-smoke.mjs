@@ -36,6 +36,11 @@ const context = vm.createContext({
 		[1, 20],
 		[2, 70],
 	]),
+	latestCountryStats: new Map([
+		[1, { industry: 80, fuel: 40, warSupport: 60, doctrine: "Deep Battle" }],
+		[2, { industry: 20, fuel: 10, warSupport: 20, doctrine: "Attrition" }],
+	]),
+	countryMetadata: [{ pop: 30_000_000 }, { pop: 10_000_000 }],
 });
 vm.runInContext(main.slice(start, end), context);
 const rows = context.warDeskOverviewRows();
@@ -55,6 +60,13 @@ assert.equal(
 	"#3498db",
 	"defeated countries retain their color and losses",
 );
+assert.equal(
+	rows[0].economy.warSupport,
+	50,
+	"side war support is population-weighted",
+);
+assert.equal(rows[0].economy.doctrine, "Deep Battle coalition");
+assert.equal(rows[2].economy.doctrine, "Attrition");
 context.sideUids = [];
 assert.equal(context.warDeskOverviewRows()[0].value, 0);
 assert.equal(
@@ -136,6 +148,11 @@ assert.equal(
 	"70",
 );
 assert.match(target.children[2].className, /metric--country/);
+const econBlock = target.children[0].children[3];
+assert.equal(econBlock.className, "war-desk-econ");
+assert.equal(econBlock.children[0].textContent, "Deep Battle coalition");
+assert.equal(econBlock.children[3].children[2].textContent, "50%");
+assert.match(target.children[2].children[3].children[3].className, /is-danger/);
 renderWarOverview([], dom);
 assert.equal(
 	target.children.length,

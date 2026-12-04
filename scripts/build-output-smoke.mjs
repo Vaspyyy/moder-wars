@@ -33,11 +33,16 @@ for (const path of scripts) {
 		"bundled workers must not reference source modules",
 	);
 	if (path.startsWith("war-simulation-worker-"))
-		assert.ok(
-			source.length > 100000,
-			"simulation code belongs in the worker bundle",
+		assert.match(
+			source,
+			/mw_web_sim/,
+			"WASM simulation module belongs in the worker bundle",
 		);
 }
+assert.ok(
+	shell.some((path) => path.endsWith(".wasm") && path.includes("mw_web_sim")),
+	"WASM simulation binary must be cached in the offline shell",
+);
 for (const legacy of [
 	"assets/maps/world map 2022.json",
 	"assets/maps/world_war_1__1914_.json",

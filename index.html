@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' blob:; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; worker-src 'self';">
-    <title>MW-V0.28.7</title>
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' blob:; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; worker-src 'self';">
+    <title>MW-V0.29.0</title>
     <link rel="stylesheet" href="styles/style.css">
 </head>
 <body>
@@ -14,10 +14,14 @@
 
 <div class="settings-overlay thematic-overlay" id="settings-overlay" style="display:none">
 <div class="menu-v2-overlay"></div>
-<div class="menu-v2-container">
+<div class="menu-v2-container pdx-ornate-panel">
+<span class="pdx-corner pdx-corner--tl" aria-hidden="true"></span>
+<span class="pdx-corner pdx-corner--tr" aria-hidden="true"></span>
+<span class="pdx-corner pdx-corner--bl" aria-hidden="true"></span>
+<span class="pdx-corner pdx-corner--br" aria-hidden="true"></span>
 <div class="menu-v2-header">
 <h1 class="menu-v2-title">SETTINGS</h1>
-<div class="menu-v2-author">Make it yours</div>
+<div class="menu-v2-author">High Command Preferences</div>
 </div>
 <div class="menu-v2-nav">
 <div class="scenario-selection-container">
@@ -31,14 +35,6 @@
 <div class="scenario-scroller-v2 settings-overlay-div-2">
 <!-- System Tab -->
 <div class="settings-tab-pane" id="settings-tab-sys"><div class="setting-group">
-<label data-i18n="MAX_UNITS">Max Units (Global)</label>
-<select id="unit-limit-select">
-<option data-i18n="UNIT_MIN" value="100">100 (Minimalist)</option>
-<option data-i18n="UNIT_STD" selected="" value="250">250 (Standard)</option>
-<option data-i18n="UNIT_WAR" value="500">500 (Grand War)</option>
-<option data-i18n="UNIT_STRESS" value="1000">1000 (Maximum Stress)</option>
-</select>
-</div><div class="setting-group">
 <label>Recruitment Model</label>
 <select id="recruit-model-select">
 <option selected="" value="balanced">Balanced (Pop + GDP)</option>
@@ -56,7 +52,17 @@
 </div><div class="setting-group"><label class="check-row" style="display: flex">
 <input id="disable-mountains-checkbox" type="checkbox"/>
 <span data-i18n="DISABLE_MT">Disable Mountains</span>
-</label></div></div>
+</label></div><div class="setting-group"><label class="check-row" style="display: flex">
+<input id="disable-world-reactions-checkbox" type="checkbox"/>
+<span>Disable World Reactions</span>
+</label>
+<small>Neutral nations no longer send lend-lease, sign defensive pacts or join wars when world tension rises.</small>
+</div><div class="setting-group"><label class="check-row" style="display: flex">
+<input id="pause-on-news-checkbox" type="checkbox"/>
+<span>Pause on Major Headlines</span>
+</label>
+<small>Front-page news (fallen capitals, capitulations, treaties) pauses the war until you resume it.</small>
+</div></div>
 <!-- Engine Tab -->
 <div class="settings-tab-pane" id="settings-tab-eng" style="display:none"><div class="setting-group">
 <label data-i18n="MAP_RES">Map Resolution</label>
@@ -122,9 +128,22 @@
 <div class="settings-tab-pane" id="settings-tab-aud" style="display:none"><div class="setting-group">
 <label data-i18n="BG_VOLUME">Background Music Volume</label>
 <div class="row-center-10" style="display: flex">
-<input id="music-volume-slider" max="1" min="0" step="0.01" type="range" value="0.15"/>
-<span id="music-vol-val">15%</span>
+<input id="music-volume-slider" max="1" min="0" step="0.01" type="range" value="0.45"/>
+<span id="music-vol-val">45%</span>
 </div>
+</div><div class="setting-group">
+<label>SFX &amp; Command UI Volume</label>
+<div class="row-center-10" style="display: flex">
+<input id="sfx-volume-slider" max="1" min="0" step="0.01" type="range" value="0.75"/>
+<span id="sfx-vol-val">75%</span>
+</div>
+</div><div class="setting-group">
+<label>Battlefield Ambience Volume</label>
+<div class="row-center-10" style="display: flex">
+<input id="ambience-volume-slider" max="1" min="0" step="0.01" type="range" value="0.65"/>
+<span id="ambience-vol-val">65%</span>
+</div>
+<small>Scales dynamically with map zoom, pause state, and active frontline combat.</small>
 </div><div class="setting-group">
 <label>Custom Soundtrack</label>
 <div class="settings-tab-aud-div" style="display: flex">
@@ -138,6 +157,10 @@
 <label class="check-row" style="display: flex">
 <input checked="" id="use-secret-sounds-checkbox" type="checkbox"/>
 <span>Use Secret Sounds</span>
+</label>
+<label class="check-row" style="display: flex">
+<input checked="" id="adaptive-music-checkbox" type="checkbox"/>
+<span>Enable Adaptive Fallback Score</span>
 </label>
 </div></div>
 <div class="settings-tab-pane" id="settings-tab-ui" style="display:none"><div class="setting-group">
@@ -178,9 +201,18 @@
 
 <div class="main-menu-v2" id="main-menu" style="display:none">
 <div class="menu-v2-overlay" aria-hidden="true"></div>
-<div class="menu-v2-container">
+<div class="menu-v2-container pdx-ornate-panel">
+<span class="pdx-corner pdx-corner--tl" aria-hidden="true"></span>
+<span class="pdx-corner pdx-corner--tr" aria-hidden="true"></span>
+<span class="pdx-corner pdx-corner--bl" aria-hidden="true"></span>
+<span class="pdx-corner pdx-corner--br" aria-hidden="true"></span>
 <div class="menu-v2-header">
+<div class="pdx-crest-wrap" aria-hidden="true">
+<img class="pdx-menu-crest" src="assets/ui/crest-emblem.png" alt="" width="96" height="96" decoding="async">
+</div>
+<div class="joc-classification">HIGH COMMAND // GRAND STRATEGY EDITION</div>
 <h1 class="menu-v2-title">MODERN WARS</h1>
+<div class="pdx-header-rule" aria-hidden="true"><span></span></div>
 </div>
 <div class="menu-v2-nav" id="menu-nav-main">
 <div class="nav-links-fade" id="nav-links-container">
@@ -198,30 +230,46 @@
 <svg class="icon-20" fill="currentColor" viewbox="0 0 24 24"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"></path></svg>
 <span>BACK</span>
 </button>
-<h2 class="selection-title">Choose scenario</h2>
+<h2 class="selection-title">Select Theater Bookmark</h2>
 </div>
 <div class="scenario-scroller-v2">
 <div class="scroller-section">
 <div class="scroller-grid">
 <button class="scroller-card" id="scroller-choice-modern" type="button" aria-pressed="false">
+<div class="pdx-scenario-art">
+<img src="assets/ui/scenario-modern-2026.webp" alt="" width="800" height="450" decoding="async">
+<span class="pdx-scenario-era">OCTOBER 2026</span>
+</div>
 <span class="scroller-card-selection"><span aria-hidden="true">✓</span><span data-i18n="UI_SCENARIO_SELECTED">Selected</span></span>
+<div class="pdx-scenario-body">
 <div class="scroller-card-name" data-i18n="UI_MODERN_2026">2026 MODERN DAY</div>
 <div class="scroller-card-desc" data-i18n="UI_MODERN_2026_DESC">Political world map from the October 2026 Overture release, with regions. Game-balanced forces; no live frontlines.</div>
 <div class="scroller-card-credits" data-i18n="UI_MODERN_2026_CREDITS">Geography: OpenStreetMap contributors · Overture Maps</div>
+</div>
 </button>
 <button class="scroller-card" id="scroller-choice-ukraine2023" type="button" aria-pressed="false">
+<div class="pdx-scenario-art">
+<img src="assets/ui/scenario-ukraine-2023.webp" alt="" width="800" height="450" decoding="async">
+<span class="pdx-scenario-era">JANUARY 2023</span>
+</div>
 <span class="scroller-card-selection"><span aria-hidden="true">✓</span><span data-i18n="UI_SCENARIO_SELECTED">Selected</span></span>
+<div class="pdx-scenario-body">
 <div class="scroller-card-name" data-i18n="UI_UKRAINE_2023">UKRAINE · 2023 · EURASIA</div>
 <div class="scroller-card-desc" data-i18n="UI_UKRAINE_2023_DESC">Eurasian theater. Approximate control on 2023-01-01; fictional armies. Choose Ukraine and Russia to begin.</div>
 <div class="scroller-card-credits" data-i18n="UI_UKRAINE_2023_CREDITS">Independent visual reconstruction</div>
+</div>
 </button>
 </div>
 </div>
 </div>
+<div class="pdx-attribution-block">
 <p class="scroller-card-desc"><span data-i18n="UI_MODERN_2026_SOURCE">Modern 2026 geographic data:</span> <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a> · <a href="https://docs.overturemaps.org/guides/divisions/" target="_blank" rel="noopener noreferrer">Overture Maps</a></p>
 <p class="scroller-card-desc"><span data-i18n="UI_UKRAINE_2023_SOURCE">Ukraine 2023 visual reference:</span> <a href="https://deepstatemap.live/" target="_blank" rel="noopener noreferrer">DeepStateMap.live</a></p>
-<p class="title-screen-scenario-hint">Select a scenario, then start.</p>
+</div>
+<div class="pdx-scenario-footer">
+<p class="title-screen-scenario-hint">Select a theater bookmark, then mobilize.</p>
 <button class="start-btn" id="enter-scenario-btn" style="display: none">Start scenario</button>
+</div>
 </div>
 </div>
 </div>
@@ -233,27 +281,37 @@
     <div id="fade-transition-overlay" style="display: none"></div>
 
     <div id="loading-overlay" class="settings-overlay" style="display:none">
-        <!-- Standard Generic Loading (Old Look) -->
-        <div id="loading-standard-content" class="settings-content" style="display: flex">
+        <!-- Standard Generic Loading (Paradox Brass Plaque) -->
+        <div id="loading-standard-content" class="settings-content pdx-ornate-panel" style="display: flex">
+            <span class="pdx-corner pdx-corner--tl" aria-hidden="true"></span>
+            <span class="pdx-corner pdx-corner--tr" aria-hidden="true"></span>
+            <span class="pdx-corner pdx-corner--bl" aria-hidden="true"></span>
+            <span class="pdx-corner pdx-corner--br" aria-hidden="true"></span>
+            <img class="pdx-loading-crest" src="assets/ui/crest-emblem.png" alt="" width="64" height="64" decoding="async">
             <div class="loader-spinner"></div>
             <h2 class="loading-status-text settings-title loading-standard-content-h2">Loading...</h2>
             <div class="loading-bar-container loading-standard-content-div">
                 <div class="loading-bar-fill-el loading-bar-fill"></div>
             </div>
-            <div class="loading-tip-text loading-tip">Initializing satellite systems...</div>
+            <div class="loading-tip-text loading-tip">Initializing strategic cartography...</div>
         </div>
 
-        <!-- Thematic Scenario Loading (New Look) -->
-        <div id="loading-thematic-content" class="menu-v2-container" style="display: none">
-            <div class="menu-v2-overlay"></div>
+        <!-- Thematic Scenario Loading (Paradox Painted War Table) -->
+        <div id="loading-thematic-content" class="menu-v2-container pdx-ornate-panel" style="display: none">
+            <span class="pdx-corner pdx-corner--tl" aria-hidden="true"></span>
+            <span class="pdx-corner pdx-corner--tr" aria-hidden="true"></span>
+            <span class="pdx-corner pdx-corner--bl" aria-hidden="true"></span>
+            <span class="pdx-corner pdx-corner--br" aria-hidden="true"></span>
+            <div class="menu-v2-overlay" aria-hidden="true"></div>
             <div class="menu-v2-header loading-thematic-content-div">
+                <img class="pdx-loading-crest" src="assets/ui/crest-emblem.png" alt="" width="72" height="72" decoding="async">
                 <h1 class="menu-v2-title">MODERN WARS</h1>
-                <div class="menu-v2-author">System Loading...</div>
+                <div class="menu-v2-author">Mobilizing Theater Operations</div>
             </div>
             <div class="menu-v2-nav loading-thematic-content-div-2">
                 <div class="scenario-selection-container">
                     <div class="selection-header">
-                        <h2 class="selection-title">INITIALIZING</h2>
+                        <h2 class="selection-title">PREPARING FRONT LINES</h2>
                     </div>
                     <div class="thematic-loading-body">
                         <div class="loader-spinner"></div>
@@ -261,7 +319,7 @@
                         <div class="loading-bar-container loading-thematic-content-div-3">
                             <div class="loading-bar-fill-el loading-bar-fill"></div>
                         </div>
-                        <div class="loading-tip-text loading-tip">Syncing satellite telemetry for global operations...</div>
+                        <div class="loading-tip-text loading-tip">Syncing operational telemetry for global theater command...</div>
                     </div>
                 </div>
             </div>
@@ -359,15 +417,30 @@
 
 <div class="status-panel hud-surface hud-surface--soft hud-surface--interactive" id="game-status">
 <div class="status-left">
+<div class="pdx-top-medallion" aria-hidden="true">
+<img src="assets/ui/crest-emblem.png" alt="" width="56" height="56" decoding="async">
+</div>
+<div class="pdx-status-copy">
+<div class="joc-status-row">
+<span class="joc-status-dot" aria-hidden="true"></span>
 <span data-i18n="SELECT_P1" id="status-text">Select First Country</span>
+</div>
 <div class="hud-status-meta hud-start-hidden" id="unit-counts">
 <span id="unit-counts-display"></span> <span data-i18n="UNITS">UNITS</span>
 </div>
 </div>
+</div>
+<div class="status-center">
+<div id="game-date-display" class="game-date-display hud-readout hud-start-hidden">0000/00/00</div>
+<div id="tension-globe" class="tension-globe" role="meter" aria-label="World tension" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-level="calm" style="display:none">
+<span class="tension-globe-dial" aria-hidden="true"><img src="assets/ui/tension-globe.webp" alt="" width="23" height="32" decoding="async"></span>
+<span class="tension-globe-copy"><b id="tension-globe-value">0%</b><small id="tension-globe-level">Calm</small></span>
+</div>
+</div>
 <div class="status-right">
-<button class="mini-btn hud-action hud-action--compact hud-action--neutral-alt hud-minimize-action" id="minimize-status-btn">−</button>
+<button class="mini-btn hud-action hud-action--compact hud-action--neutral-alt hud-minimize-action" id="minimize-status-btn" title="Minimize command bar">−</button>
 <div class="control-group hud-control-group">
-<button class="mini-btn hud-action hud-action--info" data-i18n="POLITICAL" id="view-mode-btn" title="Toggle View Mode">POLITICAL</button>
+<button class="mini-btn hud-action hud-action--info" data-i18n="POLITICAL" id="view-mode-btn" data-mode="political" title="Toggle Political / Flag Map">POLITICAL</button>
 <label class="hud-toggle">
 <input class="hud-checkbox" id="alliance-view-checkbox" type="checkbox"/>
 <span>ALLIANCE</span>
@@ -378,8 +451,8 @@
 
 <div class="hud-control-strip hud-start-hidden" id="speed-controls">
 <button class="mini-btn hud-action hud-pause-action" id="pause-btn" type="button" aria-label="Pause simulation" aria-pressed="false" title="Pause simulation (Space)">
-<svg class="hud-pause-icon" aria-hidden="true" viewBox="0 0 16 16" width="16" height="16"><rect x="3" y="3" width="4" height="10"/><rect x="9" y="3" width="4" height="10"/></svg>
-<svg class="hud-resume-icon" aria-hidden="true" viewBox="0 0 16 16" width="16" height="16"><path d="M4 2 L14 8 L4 14 Z"/></svg>
+<svg class="hud-pause-icon" aria-hidden="true" viewBox="0 0 16 16" width="14" height="14"><rect x="3" y="3" width="3.5" height="10"/><rect x="9.5" y="3" width="3.5" height="10"/></svg>
+<svg class="hud-resume-icon" aria-hidden="true" viewBox="0 0 16 16" width="14" height="14"><path d="M4 2.5 L13.5 8 L4 13.5 Z"/></svg>
 </button>
 <fieldset class="hud-speed-selector" id="speed-selector" title="Simulation speed (+ / −)">
 <legend class="visually-hidden">Simulation speed</legend>
@@ -393,14 +466,18 @@
 
 </div>
 
-<details class="hud-menu" id="hud-menu"><summary>Menu</summary><div class="hud-menu-content"><strong class="hud-menu-heading">Restart</strong><button class="start-btn hud-action hud-action--warning hud-action--wide hud-start-hidden" id="quick-restart-btn" title="QUICK RESTART: Instantly reset borders and war state to scenario start (no loading screen)">QUICK RESTART</button><button class="mini-btn hud-action hud-action--danger hud-reload-action hud-start-hidden" id="restart-scenario-btn" title="FULL RELOAD: Reload the entire scenario from disk (shows loading screen)">Reload scenario</button><button class="mini-btn hud-action hud-start-hidden" id="reset-btn" title="Reset Simulation">RESET</button><strong class="hud-menu-heading">Sandbox</strong><button class="mini-btn hud-action hud-action--god hud-start-hidden" id="god-mode-btn">God mode</button><button class="mini-btn hud-action hud-action--danger hud-start-hidden" id="god-bomb-btn">GOD BOMB: OFF</button><button class="mini-btn hud-action hud-action--success hud-start-hidden" data-i18n="DIPLOMACY" id="force-peace-btn">DIPLOMACY</button><strong class="hud-menu-heading">Preferences &amp; navigation</strong><button class="mini-btn hud-action hud-action--icon" id="ingame-settings-btn" title="Open Settings">Settings</button><button class="mini-btn hud-action hud-action--icon" id="mute-btn" title="Toggle Mute">Sound: on</button><button class="mini-btn hud-action hud-action--neutral-alt" id="leaderboard-btn" title="Open Global Leaderboard">Leaderboard</button><button class="mini-btn hud-action hud-action--neutral" id="main-menu-btn" title="Return to Main Menu">Main menu</button><button class="mini-btn hud-action" id="help-btn" type="button">How to play</button><button class="mini-btn hud-action" id="fullscreen-btn" type="button">Fullscreen</button></div></details></div>
+<details class="hud-menu" id="hud-menu"><summary>COMMAND</summary><div class="hud-menu-content"><strong class="hud-menu-heading">Operations</strong><button class="start-btn hud-action hud-action--warning hud-action--wide hud-start-hidden" id="quick-restart-btn" title="QUICK RESTART: Instantly reset borders and war state to scenario start (no loading screen)">QUICK RESTART</button><button class="mini-btn hud-action hud-action--danger hud-reload-action hud-start-hidden" id="restart-scenario-btn" title="FULL RELOAD: Reload the entire scenario from disk (shows loading screen)">Reload scenario</button><button class="mini-btn hud-action hud-start-hidden" id="reset-btn" title="Reset Simulation">RESET</button><strong class="hud-menu-heading">Command Tools</strong><button class="mini-btn hud-action hud-action--god hud-start-hidden" id="god-mode-btn">God mode</button><button class="mini-btn hud-action hud-action--danger hud-start-hidden" id="god-bomb-btn">GOD BOMB: OFF</button><button class="mini-btn hud-action hud-action--success hud-start-hidden" data-i18n="DIPLOMACY" id="force-peace-btn">DIPLOMACY</button><strong class="hud-menu-heading">System</strong><button class="mini-btn hud-action hud-action--icon" id="ingame-settings-btn" title="Open Settings">Settings</button><button class="mini-btn hud-action hud-action--icon" id="mute-btn" title="Toggle Mute">Sound: on</button><button class="mini-btn hud-action hud-action--neutral-alt" id="leaderboard-btn" title="Open Global Leaderboard">Leaderboard</button><button class="mini-btn hud-action hud-action--neutral" id="main-menu-btn" title="Return to Main Menu">Main menu</button><button class="mini-btn hud-action" id="help-btn" type="button">How to play</button><button class="mini-btn hud-action" id="fullscreen-btn" type="button">Fullscreen</button></div></details></div>
 </div>
 
         <section
             id="setup-panel"
-            class="setup-panel hud-surface hud-surface--interactive"
+            class="setup-panel hud-surface hud-surface--interactive pdx-ornate-panel"
             aria-labelledby="experiment-setup-title"
         >
+            <span class="pdx-corner pdx-corner--tl" aria-hidden="true"></span>
+            <span class="pdx-corner pdx-corner--tr" aria-hidden="true"></span>
+            <span class="pdx-corner pdx-corner--bl" aria-hidden="true"></span>
+            <span class="pdx-corner pdx-corner--br" aria-hidden="true"></span>
             <div class="setup-resize-grip" aria-hidden="true"></div>
             <header class="experiment-setup-header">
                 <div>
@@ -600,15 +677,15 @@
             </footer>
         </section>
 
-        <div id="game-date-display" class="game-date-display hud-readout hud-start-hidden">0000/00/00</div>
-
-
-
         <aside
             id="war-desk"
-            class="war-desk hud-surface hud-surface--strong hud-surface--interactive hud-start-hidden"
+            class="war-desk hud-surface hud-surface--strong hud-surface--interactive hud-start-hidden pdx-ornate-panel"
             aria-labelledby="war-desk-title"
         >
+            <span class="pdx-corner pdx-corner--tl" aria-hidden="true"></span>
+            <span class="pdx-corner pdx-corner--tr" aria-hidden="true"></span>
+            <span class="pdx-corner pdx-corner--bl" aria-hidden="true"></span>
+            <span class="pdx-corner pdx-corner--br" aria-hidden="true"></span>
             <header class="war-desk-header hud-panel-header">
                 <div>
 
@@ -637,6 +714,24 @@
 
             </div>
         </aside>
+
+        <aside id="battle-inspector" class="battle-inspector hud-surface hud-surface--strong hud-surface--interactive pdx-ornate-panel" style="display:none" aria-label="Live Battlefront Inspector">
+            <span class="pdx-corner pdx-corner--tl" aria-hidden="true"></span>
+            <span class="pdx-corner pdx-corner--tr" aria-hidden="true"></span>
+            <span class="pdx-corner pdx-corner--bl" aria-hidden="true"></span>
+            <span class="pdx-corner pdx-corner--br" aria-hidden="true"></span>
+            <div class="battle-inspector-header">
+                <div class="battle-inspector-title-wrap">
+                    <span class="battle-inspector-kicker">LIVE ENGAGEMENT</span>
+                    <span id="battle-inspector-location" class="battle-inspector-location">FRONTLINE SECTOR</span>
+                </div>
+                <button id="battle-inspector-close-btn" class="mini-btn battle-inspector-close" type="button" title="Close Battle Inspector">&times;</button>
+            </div>
+            <div id="battle-inspector-modifiers" class="battle-inspector-modifiers"></div>
+            <div id="battle-inspector-body" class="battle-inspector-body"></div>
+        </aside>
+
+        <div id="newspaper-stack" class="newspaper-stack" aria-live="polite"></div>
 
         <div id="casualty-panel" class="casualty-panel hud-surface hud-start-hidden">
             <div class="casualty-title">CASUALTIES &amp; MANPOWER</div>
@@ -668,6 +763,42 @@
         <div class="bottom-controls hud-footer">
             <div class="coordinates-display hud-surface hud-surface--soft hud-readout" id="coords">0.0000, 0.0000</div>
         </div>
+
+        <nav id="map-mode-dock" class="map-mode-dock hud-surface hud-surface--strong hud-surface--interactive" aria-label="Map Modes &amp; Atmosphere">
+            <div class="map-mode-group" role="group" aria-label="Map Modes">
+                <button type="button" class="map-mode-btn is-active" data-map-mode="0" aria-pressed="true" title="Political Map (1)">
+                    <span class="map-mode-key">1</span>
+                    <span class="map-mode-label">POL</span>
+                </button>
+                <button type="button" class="map-mode-btn" data-map-mode="1" aria-pressed="false" title="Terrain &amp; Elevation (2)">
+                    <span class="map-mode-key">2</span>
+                    <span class="map-mode-label">TER</span>
+                </button>
+                <button type="button" class="map-mode-btn" data-map-mode="2" aria-pressed="false" title="Supply &amp; Logistics Heatmap (3)">
+                    <span class="map-mode-key">3</span>
+                    <span class="map-mode-label">SUP</span>
+                </button>
+                <button type="button" class="map-mode-btn" data-map-mode="3" aria-pressed="false" title="Casualty Heatmap (4)">
+                    <span class="map-mode-key">4</span>
+                    <span class="map-mode-label">CAS</span>
+                </button>
+                <button type="button" class="map-mode-btn" data-map-mode="4" aria-pressed="false" title="Diplomacy &amp; Factions (5)">
+                    <span class="map-mode-key">5</span>
+                    <span class="map-mode-label">DIP</span>
+                </button>
+            </div>
+            <span class="map-mode-divider" aria-hidden="true"></span>
+            <div class="map-mode-group" role="group" aria-label="Atmosphere">
+                <button type="button" id="toggle-weather-btn" class="map-mode-btn map-mode-btn--atmo is-active" aria-pressed="true" title="Toggle Seasonal Weather &amp; Cloud Shadows">
+                    <span class="map-mode-icon" aria-hidden="true">&#9729;</span>
+                    <span class="map-mode-label">WTH</span>
+                </button>
+                <button type="button" id="toggle-daynight-btn" class="map-mode-btn map-mode-btn--atmo" aria-pressed="false" title="Toggle Day / Night Cycle &amp; City Lights">
+                    <span class="map-mode-icon" aria-hidden="true">&#9790;</span>
+                    <span class="map-mode-label">DAY</span>
+                </button>
+            </div>
+        </nav>
 
 
     </div>
@@ -780,7 +911,11 @@
     <!-- Conquest Choice Modal -->
                 <div id="conquest-choice-modal" class="settings-overlay thematic-overlay" style="display:none">
         <div class="menu-v2-overlay"></div>
-        <div class="menu-v2-container">
+        <div class="menu-v2-container pdx-ornate-panel">
+            <span class="pdx-corner pdx-corner--tl" aria-hidden="true"></span>
+            <span class="pdx-corner pdx-corner--tr" aria-hidden="true"></span>
+            <span class="pdx-corner pdx-corner--bl" aria-hidden="true"></span>
+            <span class="pdx-corner pdx-corner--br" aria-hidden="true"></span>
             <div class="menu-v2-header">
                 <h1 class="menu-v2-title">CONQUEST</h1>
                 <div class="menu-v2-author">Global Combat Operations</div>
@@ -797,6 +932,10 @@
                         <div class="scroller-section">
                             <div class="era-grid">
                                 <button id="choice-modern-day" class="era-card era-card-primary">
+                                    <div class="pdx-scenario-art">
+                                        <img src="assets/ui/scenario-modern-2026.webp" alt="" width="800" height="450" decoding="async">
+                                        <span class="pdx-scenario-era">LIVE WORLD</span>
+                                    </div>
                                     <div class="era-card-header">
                                         <span class="era-chip era-chip-hot">LIVE WORLD</span>
                                         <span class="era-icon">
@@ -891,7 +1030,11 @@
     <!-- Leaderboard Modal -->
     <div id="leaderboard-overlay" class="settings-overlay thematic-overlay" style="display:none">
         <div class="menu-v2-overlay"></div>
-        <div class="menu-v2-container">
+        <div class="menu-v2-container pdx-ornate-panel">
+            <span class="pdx-corner pdx-corner--tl" aria-hidden="true"></span>
+            <span class="pdx-corner pdx-corner--tr" aria-hidden="true"></span>
+            <span class="pdx-corner pdx-corner--bl" aria-hidden="true"></span>
+            <span class="pdx-corner pdx-corner--br" aria-hidden="true"></span>
             <div class="menu-v2-header">
                 <h1 class="menu-v2-title">RANKINGS</h1>
                 <div class="menu-v2-author">Global Power Projection</div>

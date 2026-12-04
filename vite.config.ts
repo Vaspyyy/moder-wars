@@ -43,10 +43,12 @@ export default defineConfig({
 				});
 				const files = paths(out).filter(
 					(path) =>
-						/\.(?:js|css)$/.test(path) ||
+						/\.(?:js|css|wasm)$/.test(path) ||
 						// Fonts the bundled CSS points at (hashed, at the assets root).
 						/^assets\/[^/]+\.woff2$/.test(path) ||
-						/^assets\/(?:coast-110m\.bin-|rivers-50m\.bin-|title-map-|2022-)/.test(
+						// Front-page news paintings, loaded by URL from src/newspaper.js.
+						/^assets\/ui\/news\/[^/]+\.webp$/.test(path) ||
+						/^assets\/(?:coast-110m\.bin-|rivers-50m\.bin-|title-map-|2022-|title-bg-|loading-bg-|scenario-|crest-emblem-|tension-globe-|brass-frame-corner-|panel-metal-tile-|parchment-dark-tile-)/.test(
 							path,
 						),
 				);

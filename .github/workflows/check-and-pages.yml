@@ -25,6 +25,17 @@ jobs:
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
           path: dist
+  web-sim:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web-sim
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable && rustup target add wasm32-unknown-unknown
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo build --target wasm32-unknown-unknown --release
   native:
     runs-on: ubuntu-latest
     env:

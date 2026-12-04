@@ -42,7 +42,8 @@ export function createSandboxControls(runtime) {
 				runtime.gameState = "EDITOR_ACTIVE";
 
 				runtime.godModeBtn.innerText = runtime.getTranslation("GOD_ACTIVE");
-				runtime.godModeBtn.style.background = "#27ae60";
+				runtime.godModeBtn.classList.add("is-active");
+				runtime.godModeBtn.style.background = "";
 
 				// Setup UI
 				runtime.editorToolbox.style.display = "flex";
@@ -87,7 +88,8 @@ export function createSandboxControls(runtime) {
 				}
 
 				runtime.godModeBtn.innerText = runtime.getTranslation("GOD_MODE");
-				runtime.godModeBtn.style.background = "#d35400";
+				runtime.godModeBtn.classList.remove("is-active");
+				runtime.godModeBtn.style.background = "";
 
 				// Hide editor UI & Reset Tool Classes to prevent sticky sub-states
 				runtime.editorToolbox.style.display = "none";

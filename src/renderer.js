@@ -1,21 +1,10 @@
-import { drawControlFades } from "./border-fade.js";
+import { updateBattlefieldSoundscape } from "./audio.js";
 import { CONFIG } from "./config.js";
-import { getFormationStrengthBadge } from "./formation-strength.js";
 import {
-	_aiDebugPlans,
 	_allianceCacheDirty,
-	_coastalDefensePlan,
-	_frontlinePolys,
-	_navalPlan,
-	_navalSupplyPlan,
-	_neutralGarrisonPlan,
-	_transportPlan,
-	_warPlan,
 	activeBattles,
 	activeTheaterCities,
 	allianceViewEnabled,
-	bases,
-	biomeMask,
 	bombs,
 	borderFadeEnabled,
 	cinematicMode,
@@ -24,29 +13,27 @@ import {
 	countryCasualties,
 	countryMetadata,
 	currentScenarioContext,
-	deJureMap,
+	dayNightEnabled,
 	disableCountryGradient,
+	dmzMask,
 	dominantSideMap,
 	editingCountryId,
-	encirclementPockets,
 	explosions,
 	gameMode,
 	gameState,
-	getAiOperationsSnapshot,
+	gameTimeDate,
 	getGridIndex,
 	godModeActive,
 	gridHeight,
 	gridWidth,
 	hideCurvedLabels,
-	influenceLayer,
 	initialCombatants,
 	isCustomTerrain,
 	isPaused,
 	landMask,
-	MAX_SIDES,
 	map,
+	mapMode,
 	mountainsEnabled,
-	occupationMap,
 	preGodModeState,
 	primaryOccupierMap,
 	refAboveTerrain,
@@ -54,24 +41,20 @@ import {
 	referenceOverlay,
 	refOpacity,
 	rgbaRe,
+	riverMask,
 	showAdminRegions,
-	showArmyDiagnostics,
 	showBattleIndicators,
 	showCountryLabels,
 	showNonCapitalCities,
 	showUnitsVisually,
 	showWarPlans,
 	sideColors,
-	sideInfluenceMaps,
 	sides,
-	simFrameCount,
 	simSpeed,
-	soldiersPerUnit,
 	terrainMask,
-	UNIT_HASH_CELL_SIZE,
-	unitSpatialHash,
 	units,
 	viewMode,
+	weatherEnabled,
 	worldControlMap,
 	worldHeightDeg,
 	worldWidthDeg,
@@ -81,1815 +64,1770 @@ import {
 	clearAdminRegionDrawing,
 	drawAdminRegions,
 } from "./render-admin-regions.js";
-import { drawAtlasOcean, requestAtlasCoast } from "./render-atlas.js";
-import { getRenderBudget } from "./render-budget.ts";
-import {
-	invalidateUnitFlagSprites,
-	paintClippedFlag,
-	resolveRenderFlag,
-} from "./render-flags.js";
-import { drawLabels } from "./render-labels.js";
-import { drawOccupationOverlay } from "./render-occupation.js";
-import { drawOverlays } from "./render-overlays.js";
-import { drawEncirclementPockets } from "./render-pockets.js";
-import { createPoliticalStyleTracker } from "./render-political-cache.js";
-import { drawTerrain } from "./render-terrain.js";
-import { drawUnits } from "./render-units.js";
-
-function drawFormationStrengthBadge(
-	ctx,
-	point,
-	markerWidth,
-	badge,
-	zoomScale,
-	color,
-) {
-	if (!badge?.visible || !badge.text) return;
-	ctx.save();
-	const fontSize = Math.max(6, Math.min(10, 6 * zoomScale));
-	ctx.font = `900 ${fontSize}px monospace`;
-	ctx.textAlign = "left";
-	ctx.textBaseline = "middle";
-	const paddingX = Math.max(2, 2 * zoomScale);
-	const badgeHeight = fontSize + Math.max(2, 2 * zoomScale);
-	const badgeWidth = ctx.measureText(badge.text).width + paddingX * 2;
-	const badgeX = point.x + markerWidth / 2 + Math.max(1, zoomScale);
-	const badgeY = point.y - badgeHeight / 2;
-	ctx.fillStyle = "rgba(7, 9, 11, 0.86)";
-	ctx.strokeStyle = color;
-	ctx.lineWidth = Math.max(0.75, 0.75 * zoomScale);
-	ctx.beginPath();
-	if (typeof ctx.roundRect === "function") {
-		ctx.roundRect(
-			badgeX,
-			badgeY,
-			badgeWidth,
-			badgeHeight,
-			Math.max(2, 2 * zoomScale),
-		);
-	} else {
-		ctx.rect(badgeX, badgeY, badgeWidth, badgeHeight);
-	}
-	ctx.fill();
-	ctx.stroke();
-	ctx.fillStyle = "#f3f5f7";
-	ctx.fillText(badge.text, badgeX + paddingX, point.y);
-	ctx.restore();
-}
-
-function isMapPoint(point) {
-	return (
-		point &&
-		point.lat !== null &&
-		point.lat !== undefined &&
-		point.lng !== null &&
-		point.lng !== undefined &&
-		Number.isFinite(Number(point.lat)) &&
-		Number.isFinite(Number(point.lng))
-	);
-}
-
-function normalizedReadiness(value) {
-	if (value === null || value === undefined || value === "") return null;
-	const number = Number(value);
-	if (!Number.isFinite(number)) return null;
-	return Math.max(0, Math.min(1, number > 1 ? number / 100 : number));
-}
-
-function drawOperationPolyline(ctx, project, points) {
-	const validPoints = (Array.isArray(points) ? points : []).filter(isMapPoint);
-	if (validPoints.length < 2) return [];
-	const projected = validPoints.map((point) => project(point.lat, point.lng));
-	ctx.beginPath();
-	ctx.moveTo(projected[0].x, projected[0].y);
-	for (let index = 1; index < projected.length; index++) {
-		ctx.lineTo(projected[index].x, projected[index].y);
-	}
-	ctx.stroke();
-	return projected;
-}
-
-function drawOperationAnchor(ctx, point, kind, color) {
-	if (!point) return;
-	ctx.save();
-	ctx.translate(point.x, point.y);
-	ctx.strokeStyle = color;
-	ctx.fillStyle = "rgba(8, 10, 12, 0.82)";
-	ctx.lineWidth = 1.6;
-	ctx.setLineDash([]);
-	if (kind === "objective") {
-		ctx.rotate(Math.PI / 4);
-		ctx.beginPath();
-		ctx.rect(-5, -5, 10, 10);
-		ctx.fill();
-		ctx.stroke();
-		ctx.beginPath();
-		ctx.moveTo(-8, 0);
-		ctx.lineTo(8, 0);
-		ctx.moveTo(0, -8);
-		ctx.lineTo(0, 8);
-		ctx.stroke();
-	} else if (kind === "withdrawal") {
-		ctx.setLineDash([2, 2]);
-		ctx.strokeRect(-4, -4, 8, 8);
-	} else {
-		ctx.beginPath();
-		ctx.arc(0, 0, 5, 0, Math.PI * 2);
-		ctx.fill();
-		ctx.stroke();
-		ctx.beginPath();
-		ctx.arc(0, 0, 8, 0, Math.PI * 2);
-		ctx.stroke();
-	}
-	ctx.restore();
-}
-
-function drawAiOperationsOverlay(
-	ctx,
-	snapshot,
-	project,
-	color,
-	compact,
-	revealedTaskForceUid = null,
-) {
-	if (showArmyDiagnostics && snapshot.army) {
-		ctx.save();
-		for (const sector of snapshot.army.sectors || []) {
-			ctx.strokeStyle = sector.deficit > 0 ? "#ff925e" : "#86dcc2";
-			ctx.globalAlpha = 0.7;
-			ctx.lineWidth = 3;
-			drawOperationPolyline(ctx, project, sector.points);
-			const anchor = project(sector.hold.lat, sector.hold.lng);
-			ctx.font = "9px monospace";
-			ctx.fillStyle = ctx.strokeStyle;
-			ctx.fillText(
-				`${sector.assignedUnitIds.length} · ${sector.deficit > 0 ? "NEEDS REINFORCEMENT" : "COVERED"}`,
-				anchor.x + 5,
-				anchor.y - 5,
-			);
-		}
-		for (const order of snapshot.army.orders || []) {
-			const from = project(order.from.lat, order.from.lng),
-				to = project(order.target.lat, order.target.lng);
-			ctx.strokeStyle =
-				order.type === "WITHDRAW"
-					? "#ff925e"
-					: order.type === "RESERVE"
-						? "#a8a0ed"
-						: color;
-			ctx.globalAlpha = 0.3;
-			ctx.lineWidth = 1;
-			ctx.setLineDash([2, 4]);
-			ctx.beginPath();
-			ctx.moveTo(from.x, from.y);
-			ctx.lineTo(to.x, to.y);
-			ctx.stroke();
-			ctx.setLineDash([]);
-			ctx.globalAlpha = 0.85;
-			ctx.fillStyle = ctx.strokeStyle;
-			ctx.fillRect(to.x - 2, to.y - 2, 4, 4);
-			if (!compact) {
-				ctx.font = "8px monospace";
-				ctx.fillText(
-					`${order.type} · ${order.reason.toLowerCase().replaceAll("_", " ")}`,
-					from.x + 6,
-					from.y + 10,
-				);
-			}
-		}
-		ctx.restore();
-	}
-	if (!showWarPlans) return;
-	const taskForces = Array.isArray(snapshot.taskForces)
-		? snapshot.taskForces.slice(0, 6)
-		: [];
-	for (const taskForce of taskForces) {
-		const assembly = isMapPoint(taskForce.assemblyArea)
-			? project(taskForce.assemblyArea.lat, taskForce.assemblyArea.lng)
-			: null;
-		const objective = isMapPoint(taskForce.objective)
-			? project(taskForce.objective.lat, taskForce.objective.lng)
-			: null;
-		const withdrawal = isMapPoint(taskForce.withdrawalAnchor)
-			? project(taskForce.withdrawalAnchor.lat, taskForce.withdrawalAnchor.lng)
-			: null;
-		const route = [
-			taskForce.assemblyArea,
-			...(Array.isArray(taskForce.corridor) ? taskForce.corridor : []),
-			taskForce.objective,
-		].filter(isMapPoint);
-		const phase = String(taskForce.phase || "FORMING").toUpperCase();
-		const readiness = normalizedReadiness(taskForce.readiness);
-		const isPreparing = ["FORMING", "ASSEMBLING", "REGROUPING"].includes(phase);
-
-		ctx.save();
-		ctx.strokeStyle = color;
-		ctx.globalAlpha = 0.1;
-		ctx.lineWidth = 11;
-		ctx.lineCap = "round";
-		ctx.lineJoin = "round";
-		drawOperationPolyline(ctx, project, route);
-		ctx.globalAlpha = isPreparing ? 0.58 : 0.82;
-		ctx.lineWidth = 2.5;
-		ctx.setLineDash(isPreparing ? [8, 6] : []);
-		const routePoints = drawOperationPolyline(ctx, project, route);
-		ctx.setLineDash([]);
-
-		if (routePoints.length >= 2) {
-			const tip = routePoints.at(-1);
-			const previous = routePoints.at(-2);
-			const angle = Math.atan2(tip.y - previous.y, tip.x - previous.x);
-			ctx.beginPath();
-			ctx.moveTo(tip.x, tip.y);
-			ctx.lineTo(
-				tip.x - 11 * Math.cos(angle - 0.48),
-				tip.y - 11 * Math.sin(angle - 0.48),
-			);
-			ctx.lineTo(
-				tip.x - 11 * Math.cos(angle + 0.48),
-				tip.y - 11 * Math.sin(angle + 0.48),
-			);
-			ctx.closePath();
-			ctx.fillStyle = color;
-			ctx.fill();
-		}
-
-		ctx.globalAlpha = 0.62;
-		ctx.lineWidth = 2;
-		ctx.setLineDash([3, 4]);
-		drawOperationPolyline(ctx, project, taskForce.frontage);
-		ctx.setLineDash([]);
-		ctx.globalAlpha = 0.92;
-		drawOperationAnchor(ctx, assembly, "assembly", color);
-		drawOperationAnchor(ctx, objective, "objective", color);
-		drawOperationAnchor(ctx, withdrawal, "withdrawal", color);
-
-		if (withdrawal && routePoints.length) {
-			const origin = routePoints[0];
-			ctx.globalAlpha = 0.38;
-			ctx.setLineDash([3, 6]);
-			ctx.beginPath();
-			ctx.moveTo(origin.x, origin.y);
-			ctx.lineTo(withdrawal.x, withdrawal.y);
-			ctx.stroke();
-			ctx.setLineDash([]);
-		}
-
-		const labelPoint = objective || routePoints.at(-1) || assembly;
-		if (
-			labelPoint &&
-			(!compact ||
-				String(taskForce.uid || taskForce.id) === revealedTaskForceUid)
-		) {
-			const readinessLabel =
-				readiness === null ? "" : ` · ${Math.round(readiness * 100)}% READY`;
-			const objectiveLabel = compact
-				? ""
-				: String(taskForce.objective?.label || taskForce.label || "").trim();
-			const label = `${phase}${taskForce.stage ? ` · ${taskForce.stage}` : ""}${readinessLabel}${objectiveLabel ? ` · ${objectiveLabel}` : ""}`;
-			ctx.globalAlpha = 0.92;
-			ctx.font = `800 ${compact ? 8 : 9}px monospace`;
-			const width = ctx.measureText(label).width;
-			ctx.fillStyle = "rgba(8, 10, 12, 0.84)";
-			ctx.fillRect(labelPoint.x + 8, labelPoint.y - 16, width + 8, 14);
-			ctx.fillStyle = color;
-			ctx.fillText(label, labelPoint.x + 12, labelPoint.y - 6);
-		}
-		ctx.restore();
-	}
-}
-
-const _allianceCache = {
-	metaLen: -1,
-	metaMaxId: -1,
-	keyById: null,
-	colorByRoot: {},
-	flagMetaByRoot: {},
-};
+import { resolveRenderFlag } from "./render-flags.js";
+import { WebGLMapRenderer } from "./webgl-map-renderer.ts";
 
 const RENDER_LAYERS = Object.freeze({
 	NONE: 0,
-	STATIC: 1 << 0,
-	DYNAMIC: 1 << 1,
-	LABELS: 1 << 2,
-	OVERLAYS: 1 << 3,
-	ALL: (1 << 4) - 1,
+	BACKGROUND: 1 << 0,
+	STATIC: 1 << 1,
+	DYNAMIC: 1 << 2,
+	LABELS: 1 << 3,
+	OVERLAYS: 1 << 4,
+	ALL: (1 << 5) - 1,
 });
 
-const CONTROL_DIRTY_TILE_SIZE = 32;
-const CAMERA_REPAINT_INTERVAL = 120;
+function buildAllianceMaps() {
+	const count = countryMetadata ? countryMetadata.length : 0;
+	const keyById = new Int32Array(count + 1);
+	const colorByRoot = {};
+	const flagMetaByRoot = {};
+	if (!countryMetadata || !count) {
+		return { keyById, colorByRoot, flagMetaByRoot };
+	}
 
-// Partial redraw clips include a one-cell halo. Sampling blocks that touch it
-// must also be repainted, including blocks starting in a neighboring tile.
-function intersectsControlPaintTiles(x, y, step, tileColumns, dirtyTiles) {
-	const minTileX = Math.max(0, Math.floor((x - 1) / CONTROL_DIRTY_TILE_SIZE));
-	const maxTileX = Math.min(
-		tileColumns - 1,
-		Math.floor((x + step) / CONTROL_DIRTY_TILE_SIZE),
-	);
-	const minTileY = Math.max(0, Math.floor((y - 1) / CONTROL_DIRTY_TILE_SIZE));
-	const maxTileY = Math.floor((y + step) / CONTROL_DIRTY_TILE_SIZE);
-	for (let tileY = minTileY; tileY <= maxTileY; tileY++) {
-		for (let tileX = minTileX; tileX <= maxTileX; tileX++) {
-			if (dirtyTiles.has(tileY * tileColumns + tileX)) return true;
+	const parent = new Int32Array(count + 1);
+	for (let i = 1; i <= count; i++) parent[i] = i;
+	const find = (x) => {
+		let r = x;
+		while (parent[r] !== r) r = parent[r];
+		let c = x;
+		while (parent[c] !== r) {
+			const next = parent[c];
+			parent[c] = r;
+			c = next;
+		}
+		return r;
+	};
+	const unite = (a, b) => {
+		if (a <= 0 || b <= 0 || a > count || b > count) return;
+		const ra = find(a);
+		const rb = find(b);
+		if (ra !== rb) {
+			if (ra < rb) parent[rb] = ra;
+			else parent[ra] = rb;
+		}
+	};
+
+	for (const meta of countryMetadata) {
+		if (!meta?.id) continue;
+		if (meta.overlordId) unite(meta.id, meta.overlordId);
+		if (Array.isArray(meta.allies)) {
+			for (const allyId of meta.allies) unite(meta.id, allyId);
 		}
 	}
-	return false;
-}
-const CONTROL_DIRTY_TILE_LIMIT = 4096;
 
-function createRenderSurface() {
-	const canvas = document.createElement("canvas");
-	canvas.setAttribute("aria-hidden", "true");
-	canvas.className = "mw-map-surface";
-	return canvas;
+	for (const meta of countryMetadata) {
+		if (!meta?.id) continue;
+		const root = find(meta.id);
+		keyById[meta.id] = root;
+		if (!colorByRoot[root]) {
+			const rootMeta = countryMetadata[root - 1] || meta;
+			colorByRoot[root] = rootMeta.rgba || [150, 150, 150, 1];
+			if (rootMeta.allianceFlagTempFlag || rootMeta.allianceFlagUrl) {
+				flagMetaByRoot[root] = rootMeta;
+			}
+		}
+	}
+	return { keyById, colorByRoot, flagMetaByRoot };
 }
 
-function getBoundsCacheKey(bounds) {
-	return [
-		bounds.getWest(),
-		bounds.getSouth(),
-		bounds.getEast(),
-		bounds.getNorth(),
-	].join(":");
+/**
+ * Compute lightweight visual anchors for country labels in a single strided scan (~1 ms).
+ * Replaces the legacy 1.5s multi-million-cell BFS region flood-fill.
+ */
+function computeLabelAnchors(
+	grid,
+	occupier,
+	land,
+	width,
+	height,
+	isWar,
+	res,
+	maxCountryId,
+) {
+	if (!grid || !land || !width || !height) return [];
+	const cap = Math.max(1, maxCountryId + 1);
+	const counts = new Uint32Array(cap);
+	const sumX = new Float64Array(cap);
+	const sumY = new Float64Array(cap);
+	const minX = new Int32Array(cap).fill(width);
+	const maxX = new Int32Array(cap).fill(-1);
+	const minY = new Int32Array(cap).fill(height);
+	const maxY = new Int32Array(cap).fill(-1);
+
+	const step = width >= 2400 ? 3 : 2;
+	for (let y = 0; y < height; y += step) {
+		const row = y * width;
+		for (let x = 0; x < width; x += step) {
+			const idx = row + x;
+			if (land[idx] === 0) continue;
+			let owner = grid[idx];
+			if (isWar && occupier && occupier[idx] > 0) owner = occupier[idx];
+			if (owner <= 0 || owner >= cap) continue;
+			counts[owner]++;
+			sumX[owner] += x;
+			sumY[owner] += y;
+			if (x < minX[owner]) minX[owner] = x;
+			if (x > maxX[owner]) maxX[owner] = x;
+			if (y < minY[owner]) minY[owner] = y;
+			if (y > maxY[owner]) maxY[owner] = y;
+		}
+	}
+
+	const anchors = [];
+	const strideArea = step * step;
+	for (let id = 1; id < cap; id++) {
+		const c = counts[id];
+		if (c === 0) continue;
+		const cx = sumX[id] / c;
+		const cy = sumY[id] / c;
+		// Snap anchor onto an owned cell if centroid fell outside (e.g. concave archipelagos)
+		let gx = Math.min(width - 1, Math.max(0, Math.round(cx)));
+		let gy = Math.min(height - 1, Math.max(0, Math.round(cy)));
+		const sampleIdx = gy * width + gx;
+		const sampleOwner =
+			isWar && occupier && occupier[sampleIdx] > 0
+				? occupier[sampleIdx]
+				: grid[sampleIdx];
+		if (sampleOwner !== id) {
+			gx = Math.round((minX[id] + maxX[id]) * 0.5);
+			gy = Math.round((minY[id] + maxY[id]) * 0.5);
+		}
+		anchors.push({
+			id,
+			count: c * strideArea,
+			lat: (gy + 0.5) * res - 90,
+			lng: (gx + 0.5) * res - 180,
+			minLat: minY[id] * res - 90,
+			maxLat: (maxY[id] + 1) * res - 90,
+			minLng: minX[id] * res - 180,
+			maxLng: (maxX[id] + 1) * res - 180,
+		});
+	}
+	anchors.sort((a, b) => b.count - a.count || a.id - b.id);
+	return anchors;
 }
 
 const ControlMapLayer = mapRuntime.Layer.extend({
-	onAdd: function (map) {
-		// Create a canvas that is viewport-locked rather than layer-locked to ensure
-		// screen-space coordinates (container points) map 1:1 without parent transform interference.
-		this._container = mapRuntime.DomUtil.create("canvas", "mw-map-surface");
-		this._container.style.position = "absolute";
-		this._container.style.top = "0";
-		this._container.style.left = "0";
-		this._container.style.pointerEvents = "none";
-		this._container.style.zIndex = "400";
-		this._backgroundSurface = createRenderSurface();
-		this._staticSurface = createRenderSurface();
-		this._labelsSurface = createRenderSurface();
-		this._overlaysSurface = createRenderSurface();
-		this._surfaces = [
-			this._backgroundSurface,
-			this._staticSurface,
-			this._container,
-			this._labelsSurface,
-			this._overlaysSurface,
-		];
-		this._cameraSurfaces = this._surfaces;
-		for (const surface of this._surfaces) {
-			surface.style.position = "absolute";
-			surface.style.top = "0";
-			surface.style.left = "0";
-			surface.style.pointerEvents = "none";
-			surface.style.zIndex = "400";
-		}
-		this._compositeLayers = false;
-
-		this._lastZoom = map.getZoom();
-		this._renderRequested = false;
-		this._renderRaf = 0;
-		this._invalidLayers = RENDER_LAYERS.ALL;
-		this._staticCacheKey = "";
-		this._cachedRegions = [];
-		this._gridProjectionCache = null;
-		this._materialCache = null;
-		this._politicalChunkCache = null;
-		this._dirtyControlTiles = new Set();
-		this._allControlTilesDirty = true;
-		this._controlChangeTrackingEnabled = false;
-		this._lastStaticRenderFrame = Number.NEGATIVE_INFINITY;
-		this._lastLabelsRenderFrame = Number.NEGATIVE_INFINITY;
-		this._lastOverlaysRenderFrame = Number.NEGATIVE_INFINITY;
-		this._labelsCacheKey = "";
-		this._overlaysCacheKey = "";
-		this._regionsRevision = 0;
-		this._zooming = false;
-		this._smoothZooming = false;
-		this._cameraMoving = false;
-		this._cameraRepaintPending = false;
-		this._surfacePadding = 0;
-		this._lastCameraPaintTime = 0;
-		this._zoomSettlePending = false;
-		this._renderedZoom = map.getZoom();
-		this._renderedCenter = map.getCenter();
-
-		// Append to map container directly to avoid double-transforms from mapPane/overlayPane
-		for (const surface of this._surfaces)
-			map.getContainer().appendChild(surface);
-
-		this._backgroundSurface.style.zIndex = "398";
-		this._container.style.zIndex = "402";
-		this._labelsSurface.style.zIndex = "403";
-		this._overlaysSurface.style.zIndex = "404";
-		this._gpu = null;
-		this._gpuRequested = false;
+	onAdd: function (targetMap) {
+		this._map = targetMap;
 		this._disposed = false;
-		this._update();
+		this._invalidLayers = RENDER_LAYERS.ALL;
+		this._gridDirty = true;
+		this._paletteDirty = true;
+		this._labelsDirty = true;
+		this._dirtyCells = new Set();
+		this._controlChangeTracking = false;
+		this._hoverCountryId = -1;
+		this._isCapturing = false;
+		this._forceRender = false;
+		this._rafId = null;
 
-		this._onMoveStart = () => {
-			this._cameraMoving = true;
-			for (const surface of this._cameraSurfaces)
-				surface.style.willChange = "transform";
-		};
-		this._onMove = () => {
-			if (this._zooming) return;
-			const nextBounds = map.getBounds();
-			if (!this._cameraMoving && this._lastBounds?.equals(nextBounds)) return;
-			const offset = this._applyCameraTransform(map.getCenter(), map.getZoom());
-			if (cinematicMode || this._isCapturing) {
-				this._cameraRepaintPending = true;
-				this.requestRender(RENDER_LAYERS.ALL, true);
-				return;
-			}
-			// A buffered frame follows short drags on the compositor. Only replenish
-			// it near its edge, at most once per interval during a long drag/inertia.
-			if (
-				this._cameraMoving &&
-				Math.max(Math.abs(offset.x), Math.abs(offset.y)) >
-					this._surfacePadding * 0.75 &&
-				performance.now() - this._lastCameraPaintTime >= CAMERA_REPAINT_INTERVAL
-			) {
-				this._cameraRepaintPending = true;
-				this.requestRender(RENDER_LAYERS.ALL, true);
-			}
-		};
-		this._onMoveEnd = () => {
-			this._cameraMoving = false;
-			if (this._zooming) return;
-			this._lastBounds = map.getBounds();
-			this._zoomSettlePending = true;
-			this.requestRender(RENDER_LAYERS.ALL, true);
-		};
+		// Live WASM frame buffers
+		this._wasmUnits = null;
+		this._wasmBattles = null;
+		this._wasmBombs = null;
+		this._wasmExplosions = null;
+		this._wasmPlans = null;
+		this._pocketCallouts = [];
+		this._airWings = [];
+		this._flakPuffs = [];
+		this._lastAirSyncMs = 0;
+		this._lastSnapshotMs = 0;
+		this._snapshotIntervalMs = 33.3;
+		this._lastFadeDecayMs = 0;
+		this._lastLabelRefreshMs = 0;
+		this._labelAnchors = [];
+		this._uploadedFlagSrcs = new Map();
+		this._pendingFlagIds = new Set();
+		this._allianceCache = null;
+		this._countrySideMap = new Int8Array(2048).fill(-1);
+		this._sideKey = "";
+		this._gridSourceRef = null;
+		this._gridWasWar = false;
+		this._paletteKey = "";
+		this._editorUnitScratch = new Float32Array(0);
+		this._editorUnitView = new Uint32Array(0);
 
-		this._onZoomStart = () => {
-			this._zooming = true;
-			this._smoothZooming = false;
-			for (const surface of this._cameraSurfaces) {
-				surface.style.willChange = "transform";
-				// These canvases live outside the map camera's animated map pane, so they
-				// need the same transition explicitly for keyboard/double-click zoom.
-				surface.style.transition =
-					"transform 250ms cubic-bezier(0, 0, 0.25, 1)";
-			}
-		};
-
-		this._onZoomAnim = (e) => {
-			if (e.smoothZoom && !this._smoothZooming) {
-				this._smoothZooming = true;
-				for (const surface of this._cameraSurfaces)
-					surface.style.transition = "none";
-			}
-			const offset = this._applyCameraTransform(e.center, e.zoom);
-			if (!this._smoothZooming) return;
-			const scale = map.getZoomScale(e.zoom, this._renderedZoom);
-			const size = map.getSize();
-			const padding = this._surfacePadding;
-			const margin = Math.min(48, padding / 4);
-			const needsCoverage =
-				offset.x - scale * padding > -margin ||
-				offset.y - scale * padding > -margin ||
-				offset.x + scale * (size.x + padding) < size.x + margin ||
-				offset.y + scale * (size.y + padding) < size.y + margin;
-			// Replenish only near an exposed edge or after doubling the texture.
-			// Normal wheel samples reuse the painted frame and warm world meshes.
-			if (
-				(needsCoverage || scale > 2) &&
-				performance.now() - this._lastCameraPaintTime >= CAMERA_REPAINT_INTERVAL
-			) {
-				this._cameraRepaintPending = true;
-				this.requestRender(RENDER_LAYERS.ALL, true);
-			}
-		};
-
-		this._onZoomEnd = () => {
-			this._zooming = false;
-			this._smoothZooming = false;
-			this._lastBounds = map.getBounds();
-			this._zoomSettlePending = true;
-			// Keep the transformed old frame visible until one complete final-zoom
-			// render can replace it atomically. requestRender schedules that frame in
-			// paused/menu views; the simulation loop force-admits it during a live war.
-			this.requestRender(RENDER_LAYERS.ALL, true);
-		};
-
-		this._onReferenceChange = () => {
-			this.invalidate(RENDER_LAYERS.STATIC | RENDER_LAYERS.OVERLAYS);
-			this.requestRender(RENDER_LAYERS.ALL, true);
-		};
-		map.on("referencechange", this._onReferenceChange, this);
-		map.on("movestart", this._onMoveStart, this);
-		map.on("move", this._onMove, this);
-		map.on("moveend", this._onMoveEnd, this);
-		map.on("zoomstart", this._onZoomStart, this);
-		map.on("zoomanim", this._onZoomAnim, this);
-		map.on("zoomend", this._onZoomEnd, this);
-	},
-	onRemove: function (map) {
-		this._disposed = true;
-		this._gpu?.destroy();
-		if (this._renderRaf) cancelAnimationFrame(this._renderRaf);
-		this._renderRaf = 0;
-		this._renderRequested = false;
-		this._zoomSettlePending = false;
-		this._zooming = false;
-		this._smoothZooming = false;
-		this._cameraMoving = false;
-		this._cameraRepaintPending = false;
-		for (const surface of this._surfaces || []) {
-			surface.parentNode?.removeChild(surface);
-			// Release backing stores even if a detached layer is still referenced.
-			surface.width = 0;
-			surface.height = 0;
-		}
-		invalidateUnitFlagSprites(this);
-		this._politicalChunkCache?.clear();
-		this._regionChunkCache?.clear();
-		this._occupationRegions?.clear();
-		this._occupationDrawing = null;
-		this._occupationPattern = null;
-		this._occupationPatternContext = null;
-		this._theaterLandClip = null;
-		clearAdminRegionDrawing(this);
-		map.off("referencechange", this._onReferenceChange, this);
-		map.off("movestart", this._onMoveStart, this);
-		map.off("move", this._onMove, this);
-		map.off("moveend", this._onMoveEnd, this);
-		map.off("zoomstart", this._onZoomStart, this);
-		map.off("zoomanim", this._onZoomAnim, this);
-		map.off("zoomend", this._onZoomEnd, this);
-	},
-
-	_applyCameraTransform: function (center, zoom) {
-		const baseZoom = this._renderedZoom ?? map.getZoom(),
-			baseCenter = this._renderedCenter ?? map.getCenter();
-		const viewportCenter = map.getSize().divideBy(2);
-		const oldCenter = map
-			.project(center, baseZoom)
-			.subtract(map.project(baseCenter, baseZoom))
-			.add(viewportCenter);
-		const scale = map.getZoomScale(zoom, baseZoom),
-			offset = viewportCenter.subtract(oldCenter.multiplyBy(scale));
-		// Surface coordinates include an overscan border; compensate its origin
-		// while scaling so the geographic point under the cursor stays anchored.
-		const padding = this._surfacePadding || 0;
-		const adjusted = offset.add({
-			x: (1 - scale) * padding,
-			y: (1 - scale) * padding,
-		});
-		for (const surface of this._cameraSurfaces) {
-			surface.style.transformOrigin = "0 0";
-			mapRuntime.DomUtil.setTransform(surface, adjusted, scale);
-		}
-		return offset;
-	},
-	_resizeSurfaces: function () {
-		if (this._disposed) return;
-		const size = map.getSize();
-		const { dpr, padding, width, height } = getRenderBudget(
-			size.x,
-			size.y,
-			window.devicePixelRatio || 1,
-			!cinematicMode && !this._isCapturing,
-		);
-		if (
-			this._container.width === width &&
-			this._container.height === height &&
-			this._surfacePadding === padding &&
-			this._renderDpr === dpr &&
-			this._surfaceCssWidth === size.x &&
-			this._surfaceCssHeight === size.y
-		)
-			return;
-		this._surfacePadding = padding;
-		this._renderDpr = dpr;
-		this._surfaceCssWidth = size.x;
-		this._surfaceCssHeight = size.y;
-		for (const surface of this._surfaces) {
-			// Rotation must not allocate new width × old height before the final
-			// bounded surface. Clear once before installing both new dimensions.
-			surface.width = 0;
-			surface.height = height;
-			surface.width = width;
-			surface.style.width = `${size.x + padding * 2}px`;
-			surface.style.height = `${size.y + padding * 2}px`;
-			surface.style.left = `${-padding}px`;
-			surface.style.top = `${-padding}px`;
-		}
-		this._gridProjectionCache = null;
-		this.invalidate(RENDER_LAYERS.ALL, true);
-	},
-	_getRenderBounds: function (viewBounds) {
-		const padding = this._surfacePadding || 0,
-			size = map.getSize();
-		if (!padding || !map.containerPointToLatLng) return viewBounds;
-		return mapRuntime.latLngBounds(
-			map.containerPointToLatLng([-padding, size.y + padding]),
-			map.containerPointToLatLng([size.x + padding, -padding]),
-		);
-	},
-
-	/**
-	 * Marks renderer-owned caches stale without forcing an immediate paint.
-	 * Callers can combine RENDER_LAYERS masks.
-	 */
-	invalidate: function (
-		layerMask = RENDER_LAYERS.ALL,
-		preserveWorldCache = false,
-	) {
-		this._invalidLayers = (this._invalidLayers || 0) | layerMask;
-		if (layerMask & RENDER_LAYERS.STATIC) {
-			this._staticCacheKey = "";
-			if (!preserveWorldCache) {
-				this._theaterLandClip = null;
-				this._politicalChunkCache?.clear();
-				this._regionChunkCache?.clear();
-				this._occupationRegions?.clear();
-				invalidateUnitFlagSprites(this);
-				this._gpu?.invalidateWorld();
-				this._gpu?.invalidateFlagTextures();
-			}
-		}
-		if (layerMask & RENDER_LAYERS.LABELS) this._labelsCacheKey = "";
-		if (layerMask & RENDER_LAYERS.OVERLAYS) this._overlaysCacheKey = "";
-	},
-	invalidateUnitFlagSprites: function (source) {
-		invalidateUnitFlagSprites(this, source);
-		this._gpu?.invalidateFlagTextures(source);
-		this.requestRender(RENDER_LAYERS.DYNAMIC);
-	},
-
-	_simulationOwnsRendering: () =>
-		!isPaused &&
-		(gameState === "SIMULATING" ||
-			(godModeActive && preGodModeState === "SIMULATING")),
-
-	hasPendingZoomSettle: function () {
-		return (
-			this._cameraRepaintPending === true ||
-			(this._zoomSettlePending === true && !this._zooming)
-		);
-	},
-
-	_commitZoomSettle: function () {
-		if (!this._zoomSettlePending && !this._cameraRepaintPending) return;
-		this._zoomSettlePending = false;
-		this._cameraRepaintPending = false;
-		for (const surface of this._cameraSurfaces) {
-			surface.style.transition = this._zooming ? "none" : "";
-			surface.style.transform = "";
-			surface.style.transformOrigin = "";
-			surface.style.willChange =
-				this._cameraMoving || this._zooming ? "transform" : "";
-		}
-	},
-
-	/**
-	 * Coalesces multiple paint requests into one animation-frame callback.
-	 * `render()` remains synchronous for capture/export compatibility.
-	 */
-	requestRender: function (
-		layerMask = RENDER_LAYERS.DYNAMIC,
-		preserveWorldCache = false,
-	) {
-		if (this._disposed) return;
-		this.invalidate(layerMask, preserveWorldCache);
-		// The simulation loop performs spike-aware render admission. Renderer-owned
-		// callbacks during an active war can otherwise bypass that admission or paint
-		// the same frame twice. Paused/non-war views still receive immediate updates.
-		if (this._simulationOwnsRendering()) return;
-		if (this._renderRaf) return;
-		this._renderRequested = true;
-		this._renderRaf = requestAnimationFrame(() => {
-			this._renderRaf = 0;
-			this._renderRequested = false;
-			if (this._zooming && !this._cameraRepaintPending) return;
-			this.render();
-		});
-	},
-
-	/**
-	 * Enables cache reuse while a war is running. The owner must then report every
-	 * controller/occupier mutation through notifyControlCellsChanged(), and call
-	 * invalidate(STATIC) for bulk world replacement or political-style changes.
-	 */
-	setControlChangeTrackingEnabled: function (enabled = true) {
-		this._controlChangeTrackingEnabled = Boolean(enabled);
-		this._allControlTilesDirty = true;
-		this.invalidate(RENDER_LAYERS.STATIC);
-	},
-
-	/**
-	 * Records dirty 32x32 control-grid tiles. Offscreen changes remain queued and
-	 * invalidate the political surface only when that portion of the map is shown.
-	 * Accepts one cell index or any iterable of cell indices.
-	 */
-	notifyControlCellsChanged: function (cellIndices) {
-		if (cellIndices === null || cellIndices === undefined) return;
-		this._controlChangeTrackingEnabled = true;
-		const iterable =
-			typeof cellIndices === "number" ? [cellIndices] : cellIndices;
-		if (!iterable?.[Symbol.iterator]) {
-			this._allControlTilesDirty = true;
-			this.requestRender(RENDER_LAYERS.STATIC | RENDER_LAYERS.DYNAMIC);
-			return;
-		}
-		for (const rawIndex of iterable) {
-			const cellIndex = Number(rawIndex);
-			if (
-				!Number.isInteger(cellIndex) ||
-				cellIndex < 0 ||
-				cellIndex >= gridWidth * gridHeight
-			)
-				continue;
-			const x = cellIndex % gridWidth;
-			const y = Math.floor(cellIndex / gridWidth);
-			const tileX = Math.floor(x / CONTROL_DIRTY_TILE_SIZE);
-			const tileY = Math.floor(y / CONTROL_DIRTY_TILE_SIZE);
-			const tileColumns = Math.ceil(gridWidth / CONTROL_DIRTY_TILE_SIZE);
-			this._dirtyControlTiles.add(tileY * tileColumns + tileX);
-			this._regionChunkCache?.invalidateTiles([tileY * tileColumns + tileX]);
-			this._politicalChunkCache?.invalidateCells(
-				[cellIndex],
-				gridWidth,
-				gridHeight,
+		const pane = targetMap.getPane("overlayPane");
+		try {
+			this._glRenderer = new WebGLMapRenderer(targetMap);
+			pane.appendChild(this._glRenderer.canvas);
+		} catch (err) {
+			console.warn(
+				"[MW] WebGL2 unavailable, falling back to overlay-only:",
+				err,
 			);
-			if (this._dirtyControlTiles.size > CONTROL_DIRTY_TILE_LIMIT) {
-				this._dirtyControlTiles.clear();
-				this._allControlTilesDirty = true;
-				this._politicalChunkCache?.clear();
-				break;
-			}
+			this._glRenderer = null;
 		}
-		// The simulation loop owns wartime paint admission. Scheduling an additional
-		// rAF here would bypass spike-aware render deferral and can paint twice in one
-		// visual frame. The dirty tile remains queued until the admitted render.
-		this.invalidate(RENDER_LAYERS.DYNAMIC);
-		this.requestRender(RENDER_LAYERS.DYNAMIC);
+
+		// Single lightweight 2D overlay canvas for labels, missile arcs, admin borders, and capture
+		this._container = document.createElement("canvas");
+		this._container.className = "mw-overlay-surface";
+		Object.assign(this._container.style, {
+			position: "absolute",
+			left: "0",
+			top: "0",
+			width: "100%",
+			height: "100%",
+			pointerEvents: "none",
+			zIndex: "402",
+		});
+		pane.appendChild(this._container);
+
+		this._onCameraMove = () => {
+			if (this._disposed) return;
+			this.render();
+		};
+		this._onResize = () => {
+			if (this._disposed) return;
+			this._resizeOverlay();
+			this._glRenderer?.resize();
+			this.render();
+		};
+
+		targetMap.on(
+			"move zoomanim moveend zoomend viewreset",
+			this._onCameraMove,
+			this,
+		);
+		targetMap.on("resize", this._onResize, this);
+
+		this._resizeOverlay();
+		this.render();
 	},
 
-	// Worker snapshots report dirty world tiles directly, avoiding a temporary
-	// array and invalidation call for every one of their 1,024 cells.
-	notifyControlTilesChanged: function (
-		tileKeys,
-		tileSize = CONTROL_DIRTY_TILE_SIZE,
-		changes = null,
-	) {
-		if (tileSize !== CONTROL_DIRTY_TILE_SIZE) {
-			this._allControlTilesDirty = true;
-			this.requestRender(RENDER_LAYERS.STATIC | RENDER_LAYERS.DYNAMIC);
+	onRemove: function (targetMap) {
+		this._disposed = true;
+		if (this._rafId !== null) {
+			cancelAnimationFrame(this._rafId);
+			this._rafId = null;
+		}
+		targetMap.off(
+			"move zoomanim moveend zoomend viewreset",
+			this._onCameraMove,
+			this,
+		);
+		targetMap.off("resize", this._onResize, this);
+		clearAdminRegionDrawing(this);
+		this._glRenderer?.destroy();
+		this._glRenderer = null;
+		this._container?.remove();
+		this._container = null;
+	},
+
+	_resizeOverlay: function () {
+		if (!this._container || !this._map) return;
+		const size = this._map.getSize();
+		const dpr = Math.min(2, window.devicePixelRatio || 1);
+		const pw = Math.max(1, Math.round(size.x * dpr));
+		const ph = Math.max(1, Math.round(size.y * dpr));
+		if (this._container.width !== pw || this._container.height !== ph) {
+			this._container.width = pw;
+			this._container.height = ph;
+		}
+		this._dpr = dpr;
+		this._cssWidth = Math.max(1, size.x);
+		this._cssHeight = Math.max(1, size.y);
+	},
+
+	hasPendingZoomSettle: () => false,
+
+	setHoverCountryId: function (id) {
+		const next = id > 0 ? id : -1;
+		if (this._hoverCountryId !== next) {
+			this._hoverCountryId = next;
+			this.requestRender(RENDER_LAYERS.DYNAMIC);
+		}
+	},
+
+	setControlChangeTrackingEnabled: function (enabled) {
+		this._controlChangeTracking = Boolean(enabled);
+		if (!this._controlChangeTracking) this._dirtyCells.clear();
+	},
+
+	notifyControlCellsChanged: function (indices) {
+		if (indices == null) {
+			this._gridDirty = true;
+			this._labelsDirty = true;
+			this._dirtyCells.clear();
+		} else if (typeof indices === "number") {
+			this._dirtyCells.add(indices);
+		} else {
+			for (const idx of indices) this._dirtyCells.add(idx);
+		}
+		this._invalidLayers |= RENDER_LAYERS.STATIC | RENDER_LAYERS.DYNAMIC;
+	},
+
+	invalidate: function (layers = RENDER_LAYERS.ALL) {
+		this._invalidLayers |= layers;
+		if (layers & (RENDER_LAYERS.STATIC | RENDER_LAYERS.BACKGROUND)) {
+			this._gridDirty = true;
+			this._paletteDirty = true;
+		}
+		if (layers & RENDER_LAYERS.LABELS) {
+			this._labelsDirty = true;
+		}
+	},
+
+	invalidateUnitFlagSprites: function () {
+		this._uploadedFlagSrcs.clear();
+		this._glRenderer?.flagAtlas.clear();
+		this._paletteDirty = true;
+		this.requestRender(RENDER_LAYERS.ALL);
+	},
+
+	requestRender: function (layers = RENDER_LAYERS.ALL) {
+		if (layers) this.invalidate(layers);
+		if (this._disposed || this._rafId !== null) return;
+		this._rafId = requestAnimationFrame(() => {
+			this._rafId = null;
+			if (!this._disposed) this.render();
+		});
+	},
+
+	_update: function () {
+		this._gridDirty = true;
+		this._paletteDirty = true;
+		this._labelsDirty = true;
+		this._forceRender = false;
+		this.render();
+	},
+
+	/**
+	 * Apply a binary frame straight from the Rust/WASM worker with zero allocations.
+	 */
+	applyWasmFrame: function (frame) {
+		const now = performance.now();
+		if (this._lastSnapshotMs > 0) {
+			const dt = now - this._lastSnapshotMs;
+			if (dt > 5 && dt < 400) {
+				this._snapshotIntervalMs = this._snapshotIntervalMs * 0.7 + dt * 0.3;
+			}
+		}
+		this._lastSnapshotMs = now;
+
+		this._wasmUnits = frame.units || null;
+		this._wasmBattles = frame.battles || null;
+		this._wasmBombs = frame.bombs || null;
+		this._wasmExplosions = frame.explosions || null;
+		this._wasmPlans = frame.plans || null;
+
+		if (this._glRenderer) {
+			if (frame.fullGridSync) {
+				this._gridDirty = true;
+				this._labelsDirty = true;
+			} else if (frame.dirtyPairs?.length) {
+				this._syncSideLookup();
+				this._glRenderer.applyDirtyCells(
+					frame.dirtyPairs,
+					worldControlMap,
+					this._countrySideMap,
+					borderFadeEnabled,
+				);
+				if (now - this._lastLabelRefreshMs > 600) {
+					this._labelsDirty = true;
+				}
+			}
+			if (frame.units) {
+				this._glRenderer.uploadUnits(frame.units);
+			}
+			if (
+				frame.coarseOverlay?.length &&
+				frame.coarseW > 0 &&
+				frame.coarseH > 0
+			) {
+				this._glRenderer.uploadCoarseOverlay(
+					frame.coarseW,
+					frame.coarseH,
+					frame.coarseOverlay,
+				);
+			}
+		}
+		this._invalidLayers |= RENDER_LAYERS.DYNAMIC;
+	},
+
+	clearWasmFrame: function () {
+		this._wasmUnits = null;
+		this._wasmBattles = null;
+		this._wasmBombs = null;
+		this._wasmExplosions = null;
+		this._wasmPlans = null;
+		this._pocketCallouts = [];
+		this._airWings = [];
+		this._flakPuffs = [];
+		this._glRenderer?.clearCoarseOverlay?.();
+		this._gridDirty = true;
+		this._labelsDirty = true;
+	},
+
+	addPocketWipeCallout: function (info) {
+		if (!info || !Number.isFinite(info.lat) || !Number.isFinite(info.lng)) {
 			return;
 		}
-		this._controlChangeTrackingEnabled = true;
-		const columns = Math.ceil(gridWidth / CONTROL_DIRTY_TILE_SIZE);
-		const count = columns * Math.ceil(gridHeight / CONTROL_DIRTY_TILE_SIZE);
-		const validKeys = (keys) => {
-			const result = [];
-			for (const value of keys || []) {
-				const key = Number(value);
-				if (Number.isInteger(key) && key >= 0 && key < count) result.push(key);
-			}
-			return result;
-		};
-		const political = validKeys(changes?.politicalTileKeys ?? tileKeys);
-		const regions = validKeys(changes?.regionTileKeys ?? tileKeys);
-		for (const key of political) this._dirtyControlTiles.add(key);
-		this._politicalChunkCache?.invalidateTiles(
-			political,
-			gridWidth,
-			gridHeight,
-		);
-		if (regions.length) this._regionChunkCache?.invalidateTiles(regions);
-		if (this._dirtyControlTiles.size > CONTROL_DIRTY_TILE_LIMIT) {
-			this._dirtyControlTiles.clear();
-			this._allControlTilesDirty = true;
-			this._politicalChunkCache?.clear();
-			this._regionChunkCache?.clear();
+		if (!this._pocketCallouts) this._pocketCallouts = [];
+		this._pocketCallouts.push({
+			lat: info.lat,
+			lng: info.lng,
+			capturedMen: Math.max(0, Math.round(info.capturedMen || 0)),
+			bornAt: performance.now(),
+		});
+		if (this._pocketCallouts.length > 6) {
+			this._pocketCallouts.splice(0, this._pocketCallouts.length - 6);
 		}
-		this.requestRender(RENDER_LAYERS.DYNAMIC);
+		this.requestRender(RENDER_LAYERS.OVERLAYS);
 	},
 
-	_getVisibleDirtyControlTileKeys: function (xMin, xMax, yMin, yMax) {
-		const result = new Set();
-		if (!this._dirtyControlTiles?.size) return result;
-		const tileColumns = Math.ceil(gridWidth / CONTROL_DIRTY_TILE_SIZE);
-		const tileRows = Math.ceil(gridHeight / CONTROL_DIRTY_TILE_SIZE);
-		const visibleTileXMin = Math.floor(xMin / CONTROL_DIRTY_TILE_SIZE);
-		const visibleTileXMax = Math.floor(xMax / CONTROL_DIRTY_TILE_SIZE);
-		const visibleTileYMin = Math.floor(yMin / CONTROL_DIRTY_TILE_SIZE);
-		const visibleTileYMax = Math.floor(yMax / CONTROL_DIRTY_TILE_SIZE);
+	findBattleAtLatLng: function (latlng) {
+		if (!this._map || !latlng) return null;
+		const clickPt = this._map.latLngToContainerPoint(
+			mapRuntime.latLng(latlng.lat, latlng.lng),
+		);
+		const hitRadiusSq = 28 * 28;
+		let best = null;
+		let bestDistSq = hitRadiusSq;
 
-		for (const tileKey of this._dirtyControlTiles) {
-			const tileX = tileKey % tileColumns;
-			const tileY = Math.floor(tileKey / tileColumns);
-			// Repaint one neighboring tile around a mutation so coastlines,
-			// frontlines and greedy meshes crossing a tile edge remain seamless.
-			for (let offsetY = -1; offsetY <= 1; offsetY++) {
-				const paintTileY = tileY + offsetY;
-				if (
-					paintTileY < 0 ||
-					paintTileY >= tileRows ||
-					paintTileY < visibleTileYMin ||
-					paintTileY > visibleTileYMax
-				)
-					continue;
-				for (let offsetX = -1; offsetX <= 1; offsetX++) {
-					const paintTileX = tileX + offsetX;
-					if (
-						paintTileX < 0 ||
-						paintTileX >= tileColumns ||
-						paintTileX < visibleTileXMin ||
-						paintTileX > visibleTileXMax
-					)
-						continue;
-					result.add(paintTileY * tileColumns + paintTileX);
+		if (this._wasmBattles?.length) {
+			const arr = this._wasmBattles;
+			for (let i = 0; i < arr.length; i += 4) {
+				const lng = arr[i];
+				const lat = arr[i + 1];
+				const participants = arr[i + 2];
+				const sideMask = arr[i + 3];
+				const pt = this._map.latLngToContainerPoint(
+					mapRuntime.latLng(lat, lng),
+				);
+				const dx = pt.x - clickPt.x;
+				const dy = pt.y - clickPt.y;
+				const d2 = dx * dx + dy * dy;
+				if (d2 <= bestDistSq) {
+					bestDistSq = d2;
+					best = { lng, lat, participants, sideMask };
+				}
+			}
+			return best;
+		}
+		if (activeBattles?.length) {
+			for (let i = 0; i < activeBattles.length; i++) {
+				const b = activeBattles[i];
+				const pt = this._map.latLngToContainerPoint(
+					mapRuntime.latLng(b.lat, b.lng),
+				);
+				const dx = pt.x - clickPt.x;
+				const dy = pt.y - clickPt.y;
+				const d2 = dx * dx + dy * dy;
+				if (d2 <= bestDistSq) {
+					bestDistSq = d2;
+					best = {
+						lng: b.lng,
+						lat: b.lat,
+						participants: b.participants || 4,
+						sideMask: 0,
+					};
 				}
 			}
 		}
-		return result;
+		return best;
 	},
 
-	_clearVisibleControlTiles: function (xMin, xMax, yMin, yMax) {
-		this._allControlTilesDirty = false;
-		if (!this._dirtyControlTiles?.size) return;
-		const tileXMin = Math.floor(xMin / CONTROL_DIRTY_TILE_SIZE);
-		const tileXMax = Math.floor(xMax / CONTROL_DIRTY_TILE_SIZE);
-		const tileYMin = Math.floor(yMin / CONTROL_DIRTY_TILE_SIZE);
-		const tileYMax = Math.floor(yMax / CONTROL_DIRTY_TILE_SIZE);
-		const tileColumns = Math.ceil(gridWidth / CONTROL_DIRTY_TILE_SIZE);
-		for (let tileY = tileYMin; tileY <= tileYMax; tileY++) {
-			for (let tileX = tileXMin; tileX <= tileXMax; tileX++) {
-				this._dirtyControlTiles.delete(tileY * tileColumns + tileX);
+	inspectBattleCluster: function (battle) {
+		if (!battle) return null;
+		const nom = CONFIG.UNIT_TO_SOLDIER_RATIO || 500;
+		const radiusDeg = 1.15;
+		const radiusSq = radiusDeg * radiusDeg;
+		const sideBuckets = new Map();
+
+		const addUnitSample = (side, cid, kind, orgPct, encircled, personnel) => {
+			let bucket = sideBuckets.get(side);
+			if (!bucket) {
+				bucket = {
+					sideIndex: side,
+					color: (sideColors[side] || "rgba(210,190,140,1)").replace(
+						rgbaRe,
+						"1)",
+					),
+					divisions: 0,
+					personnel: 0,
+					infantry: 0,
+					armor: 0,
+					artillery: 0,
+					amphibious: 0,
+					orgSum: 0,
+					encircledCount: 0,
+					countryPersonnel: new Map(),
+				};
+				sideBuckets.set(side, bucket);
+			}
+			bucket.divisions++;
+			bucket.personnel += personnel;
+			if (kind === 1) bucket.armor++;
+			else if (kind === 2) bucket.artillery++;
+			else if (kind === 3) bucket.amphibious++;
+			else bucket.infantry++;
+			bucket.orgSum += orgPct;
+			if (encircled) bucket.encircledCount++;
+			if (cid > 0) {
+				bucket.countryPersonnel.set(
+					cid,
+					(bucket.countryPersonnel.get(cid) || 0) + personnel,
+				);
+			}
+		};
+
+		if (this._wasmUnits?.length) {
+			const f32 = this._wasmUnits;
+			const u32 = new Uint32Array(f32.buffer, f32.byteOffset, f32.length);
+			for (let i = 0; i < f32.length; i += 6) {
+				const lng = f32[i + 2];
+				const lat = f32[i + 3];
+				const dLat = lat - battle.lat;
+				const dLng = lng - battle.lng;
+				if (dLat * dLat + dLng * dLng > radiusSq) continue;
+				const bits = u32[i + 4];
+				const cid = bits & 0xffff;
+				const side = (bits >>> 16) & 0xf;
+				const flags = (bits >>> 20) & 0x7f;
+				const kind = (bits >>> 27) & 0x3;
+				const orgTier = (bits >>> 29) & 0x7;
+				const orgPct = Math.round((orgTier / 7) * 100);
+				const encircled = (flags & 2) !== 0;
+				const personnel = Math.max(1, Math.round(f32[i + 5] * nom));
+				addUnitSample(side, cid, kind, orgPct, encircled, personnel);
+			}
+		} else if (units?.length) {
+			for (let i = 0; i < units.length; i++) {
+				const u = units[i];
+				const dLat = u.lat - battle.lat;
+				const dLng = u.lng - battle.lng;
+				if (dLat * dLat + dLng * dLng > radiusSq) continue;
+				addUnitSample(
+					u.sideIndex ?? 0,
+					u.countryId || u.sovereignId || 0,
+					u.kind ?? 0,
+					u.org ?? 100,
+					Boolean(u.isEncircled),
+					Math.max(1, Math.round(u.personnel || nom)),
+				);
+			}
+		}
+
+		const engagedSides = [];
+		for (const b of sideBuckets.values()) {
+			let primaryCountryId = 0;
+			let topPers = -1;
+			for (const [cid, pers] of b.countryPersonnel.entries()) {
+				if (pers > topPers) {
+					topPers = pers;
+					primaryCountryId = cid;
+				}
+			}
+			const meta =
+				primaryCountryId > 0 ? countryMetadata?.[primaryCountryId - 1] : null;
+			engagedSides.push({
+				sideIndex: b.sideIndex,
+				color: b.color,
+				divisions: b.divisions,
+				personnel: b.personnel,
+				infantry: b.infantry,
+				armor: b.armor,
+				artillery: b.artillery,
+				amphibious: b.amphibious,
+				avgOrg: b.divisions > 0 ? Math.round(b.orgSum / b.divisions) : 0,
+				encircledCount: b.encircledCount,
+				primaryCountryId,
+				primaryCountryName:
+					meta?.name || `Side ${String.fromCharCode(65 + b.sideIndex)}`,
+			});
+		}
+		engagedSides.sort((a, b) => b.personnel - a.personnel);
+
+		// Sample terrain, river & urban modifiers at battle epicenter
+		const idx = getGridIndex(battle.lat, battle.lng);
+		const isMountain = idx >= 0 && terrainMask ? terrainMask[idx] >= 1 : false;
+		const isRiver = idx >= 0 && riverMask ? riverMask[idx] > 0 : false;
+		let cityName = "";
+		const cityList = activeTheaterCities?.length ? activeTheaterCities : cities;
+		if (cityList?.length) {
+			let bestCityDist = 0.45 * 0.45;
+			for (let i = 0; i < cityList.length; i++) {
+				const c = cityList[i];
+				const dLat = c.lat - battle.lat;
+				const dLng = c.lng - battle.lng;
+				const d2 = dLat * dLat + dLng * dLng;
+				if (d2 < bestCityDist) {
+					bestCityDist = d2;
+					cityName = c.name || "";
+				}
+			}
+		}
+		const hasEncirclement = engagedSides.some((s) => s.encircledCount > 0);
+		return {
+			lat: battle.lat,
+			lng: battle.lng,
+			sides: engagedSides,
+			modifiers: {
+				mountains: isMountain,
+				river: isRiver,
+				cityName,
+				encirclement: hasEncirclement,
+			},
+		};
+	},
+
+	_syncSideLookup: function () {
+		let key = "";
+		for (let s = 0; s < sides.length; s++) {
+			key += `${s}:`;
+			const list = sides[s];
+			if (list) {
+				for (let i = 0; i < list.length; i++) key += `${list[i].id},`;
+			}
+			key += "|";
+		}
+		if (key === this._sideKey) return false;
+		this._sideKey = key;
+		this._countrySideMap.fill(-1);
+		for (let s = 0; s < sides.length; s++) {
+			const list = sides[s];
+			if (!list) continue;
+			for (let i = 0; i < list.length; i++) {
+				const id = list[i]?.id;
+				if (id > 0 && id < this._countrySideMap.length) {
+					this._countrySideMap[id] = s;
+				}
+			}
+		}
+		this._paletteDirty = true;
+		return true;
+	},
+
+	_syncFlagsToAtlas: function (isWar) {
+		if (!this._glRenderer || !countryMetadata) return;
+		const atlas = this._glRenderer.flagAtlas;
+		const allianceFlags =
+			allianceViewEnabled && this._allianceCache?.flagMetaByRoot;
+		const keyById = allianceViewEnabled && this._allianceCache?.keyById;
+
+		// During war, ensure all participating countries' flags are uploaded first;
+		// in FLAG view, upload all countries' flags.
+		const uploadMeta = (meta) => {
+			if (!meta?.id || meta.id <= 0 || meta.id >= 2048) return;
+			const root = keyById ? keyById[meta.id] : 0;
+			const resolvedMeta = allianceFlags?.[root] || meta;
+			const img = resolveRenderFlag(resolvedMeta, () => {
+				if (!this._disposed) this.requestRender(RENDER_LAYERS.DYNAMIC);
+			});
+			if (!img) return;
+			const srcKey =
+				img instanceof HTMLImageElement
+					? img.currentSrc || img.src || "img"
+					: `canvas:${resolvedMeta.id}:${resolvedMeta.flagVersion || 0}`;
+			if (this._uploadedFlagSrcs.get(meta.id) === srcKey) return;
+			if (
+				img instanceof HTMLImageElement &&
+				(!img.complete || img.naturalWidth === 0)
+			) {
+				return;
+			}
+			if (atlas.upload(meta.id, img)) {
+				this._uploadedFlagSrcs.set(meta.id, srcKey);
+			}
+		};
+
+		if (viewMode === "FLAG") {
+			for (let i = 0; i < countryMetadata.length; i++) {
+				uploadMeta(countryMetadata[i]);
+			}
+		} else if (isWar) {
+			for (let s = 0; s < sides.length; s++) {
+				const list = sides[s];
+				if (!list) continue;
+				for (let i = 0; i < list.length; i++) {
+					const meta = countryMetadata[list[i].id - 1];
+					if (meta) uploadMeta(meta);
+				}
+			}
+		} else if (units?.length) {
+			for (let i = 0; i < units.length; i++) {
+				const cid = units[i].countryId || units[i].sovereignId || 0;
+				const meta = cid > 0 ? countryMetadata[cid - 1] : null;
+				if (meta) uploadMeta(meta);
 			}
 		}
 	},
-	_update: function () {
-		if (this._disposed) return;
-		// Transforms handle gesture frames. Paint only for buffered coverage or
-		// when the gesture ends, preserving the complete final view.
-		if ((this._zooming || this._cameraMoving) && !this._cameraRepaintPending)
+
+	_syncEditorUnitsToGpu: function () {
+		if (!this._glRenderer) return;
+		const list = units || [];
+		const n = list.length;
+		if (n === 0) {
+			this._glRenderer.uploadUnits(new Float32Array(0));
 			return;
-
-		this._resizeSurfaces();
-
-		const isSimulating =
-			(gameState === "SIMULATING" ||
-				(godModeActive && preGodModeState === "SIMULATING")) &&
-			!isPaused;
-		const currentBounds = map.getBounds();
-		const mapMoved = !this._lastBounds?.equals(currentBounds);
-		if (mapMoved) this._lastBounds = currentBounds;
-		if (mapMoved) this.invalidate(RENDER_LAYERS.ALL, true);
-		if (this._forceRender) this.invalidate(RENDER_LAYERS.ALL);
-
-		if (isSimulating || mapMoved || this._forceRender) {
-			this.render();
-			this._forceRender = false;
 		}
+		const needed = n * 6;
+		if (this._editorUnitScratch.length < needed) {
+			const buf = new ArrayBuffer(Math.max(needed, 256 * 6) * 4);
+			this._editorUnitScratch = new Float32Array(buf);
+			this._editorUnitView = new Uint32Array(buf);
+		}
+		const f32 = this._editorUnitScratch;
+		const u32 = this._editorUnitView;
+		for (let i = 0; i < n; i++) {
+			const u = list[i];
+			const off = i * 6;
+			f32[off] = u.lng;
+			f32[off + 1] = u.lat;
+			f32[off + 2] = u.lng;
+			f32[off + 3] = u.lat;
+			const cid = (u.countryId || u.sovereignId || 0) & 0xffff;
+			const side = (u.sideIndex ?? 0) & 0xf;
+			const flags = (u.isAtSea ? 1 : 0) | (u.isEncircled ? 2 : 0);
+			u32[off + 4] = cid | (side << 16) | (flags << 20);
+			f32[off + 5] = 1.0;
+		}
+		this._glRenderer.uploadUnits(f32.subarray(0, needed));
 	},
+
 	render: function () {
-		if (this._disposed) return;
-		const _r0 = window.__perf?._enabled ? performance.now() : 0;
-		if (!worldControlMap || !landMask) return;
-		// The main simulation loop calls render() directly, so it needs the same
-		// gesture/coverage guard as renderer-owned animation-frame callbacks.
-		if ((this._zooming || this._cameraMoving) && !this._cameraRepaintPending)
-			return;
-		if (!this._gpuRequested && !cinematicMode && !this._isCapturing) {
-			this._gpuRequested = true;
-			import("./atlas-gpu.ts")
-				.then(({ AtlasGpuLayer }) => {
-					if (this._disposed) return;
-					this._gpu = new AtlasGpuLayer(map, () => {
-						this.invalidate(RENDER_LAYERS.ALL, true);
-						this.requestRender(RENDER_LAYERS.ALL, true);
-					});
-					this._cameraSurfaces = [
-						...this._surfaces,
-						this._gpu.canvas,
-						this._gpu.markerCanvas,
-					];
-				})
-				.catch((error) => {
-					console.warn("Atlas GPU renderer unavailable:", error);
-				});
-		}
-		if (this._renderRaf) {
-			cancelAnimationFrame(this._renderRaf);
-			this._renderRaf = 0;
-			this._renderRequested = false;
-		}
-		if (this._forceRender) {
-			this.invalidate(RENDER_LAYERS.ALL);
-			this._forceRender = false;
-		}
-		this._resizeSurfaces();
-		const viewBounds = this._getRenderBounds(map.getBounds());
-		this._lastBounds = map.getBounds();
-		const bounds = viewBounds;
-		const res = CONFIG.GRID_RES;
-		const currentZoom = map.getZoom();
-		const _ll = [0, 0];
-		const project = (lat, lng) => {
-			_ll[0] = lat;
-			_ll[1] = lng;
-			return map.latLngToContainerPoint(_ll);
-		};
-
-		// SATELLITE ENGINE STABILIZATION:
-		// Handle longitude wrap-around (e.g. crossing the 180 meridian).
-		// If the viewport wraps or is zoomed out enough to see the whole world,
-		// we default to the full horizontal grid span to prevent negative width RangeErrors.
-		let xMin = Math.max(0, Math.floor((bounds.getWest() + 180) / res));
-		let xMax = Math.min(
-			gridWidth - 1,
-			Math.ceil((bounds.getEast() + 180) / res),
-		);
-
-		if (xMin > xMax || bounds.getEast() - bounds.getWest() >= 360) {
-			xMin = 0;
-			xMax = gridWidth - 1;
-		}
-
-		const yMin = Math.max(0, Math.floor((bounds.getSouth() + 90) / res));
-		const yMax = Math.min(
-			gridHeight - 1,
-			Math.ceil((bounds.getNorth() + 90) / res),
-		);
-
-		const terrain = terrainMask;
-		const mainCtx = this._container.getContext("2d", {
-			willReadFrequently: false,
-		});
-		const dpr = this._renderDpr;
-		const mapSize = map.getSize();
-		const padding = this._surfacePadding || 0;
+		if (this._disposed || !this._map) return;
+		const _r0 = window.__perf?.active ? performance.now() : 0;
 
 		const isWar =
 			gameState === "SIMULATING" ||
+			gameState === "WAR_OVER" ||
 			(godModeActive && preGodModeState === "SIMULATING");
-		const currentImagery = "atlas";
-		const isAtlas = true;
-		const isSimplifiedMode = true;
-		const useSimplifiedBase = true;
-		const mapResolution =
-			/** @type {HTMLSelectElement} */ (
-				document.getElementById("map-res-select")
-			)?.value || "110m";
-		if (isAtlas && !isCustomTerrain) {
-			this._onAtlasCoastReady ??= () => {
-				if (this._disposed) return;
-				this.invalidate(RENDER_LAYERS.STATIC);
-				this.render();
-			};
-			requestAtlasCoast(this._onAtlasCoastReady, mapResolution);
-		}
-		const isEditing =
-			gameMode === "EDITOR" || gameMode === "EDITOR_TEST" || godModeActive;
-		if (!this._countryStyleChanged)
-			this._countryStyleChanged = createPoliticalStyleTracker();
-		if (this._countryStyleChanged({ countryMetadata, sideColors }))
-			this.invalidate(RENDER_LAYERS.STATIC);
-		const viewportKey = `${map.getZoom()}:${getBoundsCacheKey(bounds)}:${this._container.width}x${this._container.height}`;
-		const sideKey = sides
-			.map((side) => side.map((country) => country?.id || 0).join(","))
-			.join("|");
-		const staticCacheKey = [
-			viewportKey,
-			viewMode,
-			isAtlas ? `${currentImagery}:${mapResolution}` : currentImagery,
-			useSimplifiedBase ? 1 : 0,
-			mountainsEnabled ? 1 : 0,
-			disableCountryGradient ? 1 : 0,
-			allianceViewEnabled ? 1 : 0,
-			showCountryLabels ? 1 : 0,
-			isWar ? 1 : 0,
-			gameMode,
-			cinematicMode ? 1 : 0,
-			this._isCapturing ? 1 : 0,
-			refAboveTerrain ? 1 : 0,
-			referenceImageUrl || "",
-			refOpacity,
-			simSpeed,
-			countryMetadata.length,
-			sideKey,
-			sideColors.join("|"),
-		].join(";");
-		const politicalStyleKey = [
-			viewMode,
-			currentImagery,
-			useSimplifiedBase ? 1 : 0,
-			mountainsEnabled ? 1 : 0,
-			disableCountryGradient ? 1 : 0,
-			allianceViewEnabled ? 1 : 0,
-			isWar ? 1 : 0,
-			sideKey,
-			sideColors.join("|"),
-		].join(";");
-		const canReuseStaticSurface =
-			this._controlChangeTrackingEnabled && isWar && !isEditing;
-		const dirtyControlPaintTiles = this._allControlTilesDirty
-			? new Set()
-			: this._getVisibleDirtyControlTileKeys(xMin, xMax, yMin, yMax);
-		const hasVisibleControlChanges =
-			this._allControlTilesDirty || dirtyControlPaintTiles.size > 0;
-		const politicalBatchFrames = isPaused
-			? 1
-			: simSpeed >= 5
-				? 10
-				: simSpeed >= 3
-					? 8
-					: simSpeed >= 2
-						? 4
-						: 2;
-		const politicalRefreshDue =
-			isPaused ||
-			simFrameCount - this._lastStaticRenderFrame >= politicalBatchFrames;
-		const fullStaticRefresh =
-			(isWar && !canReuseStaticSurface) ||
-			(this._invalidLayers & RENDER_LAYERS.STATIC) !== 0 ||
-			this._staticCacheKey !== staticCacheKey ||
-			_allianceCacheDirty ||
-			this._allControlTilesDirty ||
-			(viewMode === "FLAG" && hasVisibleControlChanges && politicalRefreshDue);
-		const partialControlRedraw =
-			!fullStaticRefresh && hasVisibleControlChanges && politicalRefreshDue;
-		const renderStatic = fullStaticRefresh || partialControlRedraw;
-		const controlTileColumns = Math.ceil(gridWidth / CONTROL_DIRTY_TILE_SIZE);
-		if (this._allControlTilesDirty) {
-			this._politicalChunkCache?.clear();
-			this._regionChunkCache?.clear();
-		}
-		const isStaticCellInPaintTiles = (x, y) => {
-			if (!partialControlRedraw) return true;
-			return intersectsControlPaintTiles(
-				x,
-				y,
-				step,
-				controlTileColumns,
-				dirtyControlPaintTiles,
-			);
-		};
-		const staticPaintGridBounds = {
-			xMin,
-			xMax,
-			yMin,
-			yMax,
-		};
-		if (partialControlRedraw) {
-			staticPaintGridBounds.xMin = gridWidth;
-			staticPaintGridBounds.xMax = 0;
-			staticPaintGridBounds.yMin = gridHeight;
-			staticPaintGridBounds.yMax = 0;
-			for (const tileKey of dirtyControlPaintTiles) {
-				const tileX = tileKey % controlTileColumns;
-				const tileY = Math.floor(tileKey / controlTileColumns);
-				staticPaintGridBounds.xMin = Math.min(
-					staticPaintGridBounds.xMin,
-					Math.max(xMin, tileX * CONTROL_DIRTY_TILE_SIZE - 1),
-				);
-				staticPaintGridBounds.xMax = Math.max(
-					staticPaintGridBounds.xMax,
-					Math.min(xMax, (tileX + 1) * CONTROL_DIRTY_TILE_SIZE + 1),
-				);
-				staticPaintGridBounds.yMin = Math.min(
-					staticPaintGridBounds.yMin,
-					Math.max(yMin, tileY * CONTROL_DIRTY_TILE_SIZE - 1),
-				);
-				staticPaintGridBounds.yMax = Math.max(
-					staticPaintGridBounds.yMax,
-					Math.min(yMax, (tileY + 1) * CONTROL_DIRTY_TILE_SIZE + 1),
-				);
-			}
-		}
-		const gpuActive =
-			this._gpu?.ready &&
-			!cinematicMode &&
-			!this._isCapturing &&
-			viewMode !== "FLAG";
-		this._gpu?.setActive(gpuActive);
-		const staticCtx = this._backgroundSurface.getContext("2d", {
-			willReadFrequently: false,
-		});
-		let ctx = staticCtx;
+		const usingWasmBuffers = Boolean(this._wasmUnits && isWar);
 
-		if (renderStatic) {
-			if (fullStaticRefresh) {
-				ctx.clearRect(
-					0,
-					0,
-					this._staticSurface.width,
-					this._staticSurface.height,
-				);
-			}
-			ctx.save();
-			ctx.scale(dpr, dpr);
-			if (padding) ctx.translate(padding, padding);
-			if (partialControlRedraw) {
-				ctx.beginPath();
-				for (const tileKey of dirtyControlPaintTiles) {
-					const tileX = tileKey % controlTileColumns;
-					const tileY = Math.floor(tileKey / controlTileColumns);
-					const cellX0 = Math.max(xMin, tileX * CONTROL_DIRTY_TILE_SIZE - 1);
-					const cellX1 = Math.min(
-						xMax + 1,
-						(tileX + 1) * CONTROL_DIRTY_TILE_SIZE + 1,
-					);
-					const cellY0 = Math.max(yMin, tileY * CONTROL_DIRTY_TILE_SIZE - 1);
-					const cellY1 = Math.min(
-						yMax + 1,
-						(tileY + 1) * CONTROL_DIRTY_TILE_SIZE + 1,
-					);
-					const cornerA = project(cellY0 * res - 90, cellX0 * res - 180);
-					const cornerB = project(cellY1 * res - 90, cellX1 * res - 180);
-					const left = Math.min(cornerA.x, cornerB.x);
-					const top = Math.min(cornerA.y, cornerB.y);
-					const width = Math.abs(cornerB.x - cornerA.x);
-					const height = Math.abs(cornerB.y - cornerA.y);
-					ctx.rect(left, top, width, height);
-				}
-				ctx.clip();
-				ctx.clearRect(
-					-padding,
-					-padding,
-					mapSize.x + padding * 2,
-					mapSize.y + padding * 2,
-				);
-			}
-		}
+		this._syncSideLookup();
 
-		// Cache renderer material lookups that otherwise allocate once per frame.
-		let materialCache = this._materialCache;
-		const metadataChanged =
-			isEditing ||
-			materialCache?.metadata !== countryMetadata ||
-			materialCache?.metadataLength !== countryMetadata.length;
-		if (metadataChanged) {
-			const metaMaxId = countryMetadata.reduce(
-				(max, metadata) => (metadata ? Math.max(max, metadata.id || 0) : max),
-				0,
-			);
-			materialCache = {
-				metadata: countryMetadata,
-				metadataLength: countryMetadata.length,
-				metaMaxId,
-				sideKey: "",
-				sovereignSideMap: null,
-			};
-			this._materialCache = materialCache;
-		}
-		const metaMaxId = materialCache.metaMaxId;
-		if (materialCache.sideKey !== sideKey || !materialCache.sovereignSideMap) {
-			const sovereignSideMap = new Int8Array(metaMaxId + 1).fill(-1);
-			sides.forEach((side, sideIndex) => {
-				side.forEach((country) => {
-					if (country.id > 0 && country.id <= metaMaxId) {
-						sovereignSideMap[country.id] = sideIndex;
-					}
-				});
-			});
-			materialCache.sideKey = sideKey;
-			materialCache.sovereignSideMap = sovereignSideMap;
-		}
-		const sovereignSideMap = materialCache.sovereignSideMap;
-
-		// Alliance mapping: group countries into alliances via mutual allies graph.
-		// Root = smallest id in connected component. Every country gets a key so “non‑aligned” shows too.
-		// Cached: recompute only when allies graph or countryMetadata length changes.
-		const allianceDirty =
-			_allianceCacheDirty ||
-			_allianceCache.metaLen !== countryMetadata.length ||
-			_allianceCache.metaMaxId !== metaMaxId;
-		let allianceKeyById;
-		let allianceColorByRoot;
-		let allianceFlagMetaByRoot;
-		if (allianceDirty) {
-			allianceKeyById = new Int32Array(metaMaxId + 1); // root id per country
-			allianceColorByRoot = {}; // rootId -> [r,g,b,a]
-			allianceFlagMetaByRoot = {}; // rootId -> meta used for alliance flag
-
-			if (countryMetadata?.length) {
-				const visitedAlliance = new Uint8Array(metaMaxId + 1);
-
-				for (let i = 0; i < countryMetadata.length; i++) {
-					const m = countryMetadata[i];
-					if (!m?.id) continue;
-					const id = m.id;
-					if (visitedAlliance[id]) continue;
-
-					// BFS over allies graph to find connected component
-					const queue = [id];
-					let qIdx = 0;
-					const component = [];
-					visitedAlliance[id] = 1;
-					while (qIdx < queue.length) {
-						const cid = queue[qIdx++];
-						component.push(cid);
-						const cMeta = countryMetadata[cid - 1];
-						const allies =
-							cMeta && Array.isArray(cMeta.allies) ? cMeta.allies : [];
-						allies.forEach((aid) => {
-							if (aid > 0 && aid <= metaMaxId && !visitedAlliance[aid]) {
-								visitedAlliance[aid] = 1;
-								queue.push(aid);
-							}
-						});
-					}
-
-					// Root = minimum id in this component
-					const rootId = component.reduce(
-						(min, v) => Math.min(min, v),
-						component[0],
-					);
-					component.forEach((cid) => {
-						allianceKeyById[cid] = rootId;
-					});
-
-					const rootMeta = countryMetadata[rootId - 1];
-					const rgba = rootMeta?.rgba ? rootMeta.rgba : [180, 180, 180, 1];
-					allianceColorByRoot[rootId] = rgba;
-					allianceFlagMetaByRoot[rootId] = rootMeta || null;
-				}
-			}
-			_allianceCache.metaLen = countryMetadata.length;
-			_allianceCache.metaMaxId = metaMaxId;
-			_allianceCache.keyById = allianceKeyById;
-			_allianceCache.colorByRoot = allianceColorByRoot;
-			_allianceCache.flagMetaByRoot = allianceFlagMetaByRoot;
+		if (_allianceCacheDirty || !this._allianceCache) {
+			this._allianceCache = buildAllianceMaps();
 			clearAllianceCacheDirty();
-		} else {
-			allianceKeyById = _allianceCache.keyById;
-			allianceColorByRoot = _allianceCache.colorByRoot;
-			allianceFlagMetaByRoot = _allianceCache.flagMetaByRoot;
+			this._paletteDirty = true;
 		}
 
-		if (renderStatic) {
-			if (isAtlas) {
-				drawAtlasOcean(ctx, map, project, padding, bounds);
+		// Sync WebGL2 map state
+		if (this._glRenderer && worldControlMap && landMask && gridWidth > 0) {
+			const paletteKey = [
+				allianceViewEnabled ? 1 : 0,
+				countryMetadata?.length || 0,
+				this._sideKey,
+			].join("|");
+			if (this._paletteDirty || this._paletteKey !== paletteKey) {
+				this._paletteKey = paletteKey;
+				this._paletteDirty = false;
+				this._glRenderer.updatePalette(
+					countryMetadata || [],
+					sideColors,
+					sides,
+					gridWidth,
+					gridHeight,
+					allianceViewEnabled,
+					this._allianceCache?.keyById || null,
+					this._allianceCache?.colorByRoot || null,
+				);
 			}
 
-			// Draw reference image underneath terrain/countries but above ocean/background
-			// when "Draw Above Terrain" is disabled. This now runs after both tile and
-			// simplified ocean rendering so the guide is never hidden by the water layer.
+			this._syncFlagsToAtlas(isWar);
+
+			// Full grid upload on load / reset / mode switch; sub-rect upload for editor paint
 			if (
-				!this._isCapturing &&
-				!refAboveTerrain &&
-				referenceImageUrl &&
-				referenceOverlay &&
-				(gameMode === "EDITOR" || gameMode === "EDITOR_TEST" || godModeActive)
+				this._gridDirty ||
+				this._forceRender ||
+				this._gridSourceRef !== worldControlMap ||
+				this._gridWasWar !== isWar
 			) {
-				const img = referenceOverlay.getElement();
-				if (img?.complete && img.naturalWidth > 0) {
-					const b = referenceOverlay.getBounds();
-					const pTL = map.latLngToContainerPoint(b.getNorthWest());
-					const pBR = map.latLngToContainerPoint(b.getSouthEast());
-					ctx.save();
-					ctx.globalAlpha = refOpacity;
-					ctx.drawImage(img, pTL.x, pTL.y, pBR.x - pTL.x, pBR.y - pTL.y);
-					ctx.restore();
+				this._gridDirty = false;
+				this._forceRender = false;
+				this._gridSourceRef = worldControlMap;
+				this._gridWasWar = isWar;
+				this._dirtyCells.clear();
+				this._glRenderer.uploadFullGrid(
+					gridWidth,
+					gridHeight,
+					worldControlMap,
+					isWar ? primaryOccupierMap : null,
+					landMask,
+					isWar ? dominantSideMap : null,
+					terrainMask,
+					isWar,
+					this._countrySideMap,
+					dmzMask,
+				);
+			} else if (this._dirtyCells.size > 0) {
+				this._glRenderer.refreshCells(
+					this._dirtyCells,
+					worldControlMap,
+					isWar ? primaryOccupierMap : null,
+					landMask,
+					isWar ? dominantSideMap : null,
+					terrainMask,
+					isWar,
+					this._countrySideMap,
+					dmzMask,
+				);
+				this._dirtyCells.clear();
+			}
+
+			// Decay capture flash pixels at ~30 Hz
+			const now = performance.now();
+			if (isWar && borderFadeEnabled && now - this._lastFadeDecayMs >= 32) {
+				this._lastFadeDecayMs = now;
+				this._glRenderer.decayFades(14);
+			}
+
+			// Upload non-WASM units when paused / editor
+			if (!usingWasmBuffers) {
+				this._syncEditorUnitsToGpu();
+			}
+
+			// Upload instanced cities, battles, explosions
+			const zoom = this._map.getZoom();
+			const cityList =
+				isWar && activeTheaterCities?.length ? activeTheaterCities : cities;
+			let battlesBuf = usingWasmBuffers ? this._wasmBattles : null;
+			if (!battlesBuf && activeBattles?.length) {
+				battlesBuf = new Float32Array(activeBattles.length * 4);
+				for (let i = 0; i < activeBattles.length; i++) {
+					const b = activeBattles[i];
+					battlesBuf[i * 4] = b.lng;
+					battlesBuf[i * 4 + 1] = b.lat;
+					battlesBuf[i * 4 + 2] = b.participants || 4;
+					battlesBuf[i * 4 + 3] = 1;
 				}
 			}
-		}
-
-		// Performance optimization: Downsample grid sampling dynamically.
-		// During active zoom animations or ultra-high speeds, we use a coarser step.
-		let step = 1;
-		const vArea = (xMax - xMin) * (yMax - yMin);
-
-		// Dynamic sampling based on zoom level and engine load
-		if (isEditing || isAtlas) {
-			step = 1;
-		} else if (this._zooming) {
-			step = currentZoom <= 3 ? 4 : currentZoom <= 5 ? 2 : 1;
-		} else {
-			if (currentZoom <= 3) step = 4;
-			else if (currentZoom <= 4) step = 2;
-			else if (vArea > 150000 && simSpeed >= 2)
-				step = 2; // Auto-downsample on heavy macro-zoom load
-			else step = 1;
-		}
-
-		const vWidth = xMax - xMin + 1;
-		const vHeight = yMax - yMin + 1;
-		const staticVxStart = Math.max(
-			0,
-			Math.floor((staticPaintGridBounds.xMin - xMin) / step) * step,
-		);
-		const staticVxEnd = Math.min(
-			vWidth,
-			Math.ceil((staticPaintGridBounds.xMax - xMin + 1) / step) * step,
-		);
-		const staticVyStart = Math.max(
-			0,
-			Math.floor((staticPaintGridBounds.yMin - yMin) / step) * step,
-		);
-		const staticVyEnd = Math.min(
-			vHeight,
-			Math.ceil((staticPaintGridBounds.yMax - yMin + 1) / step) * step,
-		);
-		const staticLoopXMin = xMin + staticVxStart;
-		const staticLoopXMax = Math.min(xMax, xMin + staticVxEnd);
-		const staticLoopYMin = yMin + staticVyStart;
-		const staticLoopYMax = Math.min(yMax, yMin + staticVyEnd);
-		const projectionKey = `${viewportKey}:${xMin}:${xMax}:${yMin}:${yMax}`;
-		let gridProjection = this._gridProjectionCache;
-		if (gridProjection?.key !== projectionKey) {
-			const x = new Float32Array((vWidth + 1) * 2 + 1);
-			const y = new Float32Array((vHeight + 1) * 2 + 1);
-			for (let offset = 0; offset <= (vWidth + 1) * 2; offset++) {
-				x[offset] = project(yMin * res - 90, (xMin + offset / 2) * res - 180).x;
-			}
-			for (let offset = 0; offset <= (vHeight + 1) * 2; offset++) {
-				y[offset] = project((yMin + offset / 2) * res - 90, xMin * res - 180).y;
-			}
-			gridProjection = { key: projectionKey, x, y };
-			this._gridProjectionCache = gridProjection;
-		}
-
-		const getGridPoint = (gx, gy) => {
-			const xOffset = (gx - xMin) * 2;
-			const yOffset = (gy - yMin) * 2;
-			const hasCachedX =
-				Number.isInteger(xOffset) &&
-				xOffset >= 0 &&
-				xOffset < gridProjection.x.length;
-			const hasCachedY =
-				Number.isInteger(yOffset) &&
-				yOffset >= 0 &&
-				yOffset < gridProjection.y.length;
-			const rawPoint =
-				hasCachedX && hasCachedY
-					? null
-					: project(gy * res - 90, gx * res - 180);
-			const x = hasCachedX ? gridProjection.x[xOffset] : rawPoint.x;
-			const y = hasCachedY ? gridProjection.y[yOffset] : rawPoint.y;
-			return { x, y };
-		};
-
-		// --- REGION SEGMENTATION & DATA COLLECTION ---
-		// Performance Fix: "only render parts of flags that are onscreen"
-		// We limit contiguous blob detection to a slightly padded viewport and use global metadata
-		// bounds for UV mapping, preventing the engine from walking entire massive nations like Russia.
-		const regions = fullStaticRefresh ? [] : this._cachedRegions || [];
-
-		const backgroundCtx = ctx;
-		if (renderStatic) {
-			ctx = this._staticSurface.getContext("2d");
-			if (fullStaticRefresh)
-				ctx.clearRect(
-					0,
-					0,
-					this._staticSurface.width,
-					this._staticSurface.height,
-				);
-			ctx.save();
-			ctx.scale(dpr, dpr);
-			if (padding) ctx.translate(padding, padding);
-			if (partialControlRedraw) {
-				ctx.beginPath();
-				for (const tileKey of dirtyControlPaintTiles) {
-					const tileX = tileKey % controlTileColumns;
-					const tileY = Math.floor(tileKey / controlTileColumns);
-					const cellX0 = Math.max(xMin, tileX * CONTROL_DIRTY_TILE_SIZE - 1);
-					const cellX1 = Math.min(
-						xMax + 1,
-						(tileX + 1) * CONTROL_DIRTY_TILE_SIZE + 1,
-					);
-					const cellY0 = Math.max(yMin, tileY * CONTROL_DIRTY_TILE_SIZE - 1);
-					const cellY1 = Math.min(
-						yMax + 1,
-						(tileY + 1) * CONTROL_DIRTY_TILE_SIZE + 1,
-					);
-					const cornerA = project(cellY0 * res - 90, cellX0 * res - 180);
-					const cornerB = project(cellY1 * res - 90, cellX1 * res - 180);
-					const left = Math.min(cornerA.x, cornerB.x);
-					const top = Math.min(cornerA.y, cornerB.y);
-					const width = Math.abs(cornerB.x - cornerA.x);
-					const height = Math.abs(cornerB.y - cornerA.y);
-					ctx.rect(left, top, width, height);
+			let explosionsBuf = usingWasmBuffers ? this._wasmExplosions : null;
+			if (!explosionsBuf && explosions?.length) {
+				explosionsBuf = new Float32Array(explosions.length * 4);
+				for (let i = 0; i < explosions.length; i++) {
+					const e = explosions[i];
+					explosionsBuf[i * 4] = e.lng;
+					explosionsBuf[i * 4 + 1] = e.lat;
+					explosionsBuf[i * 4 + 2] = e.life ?? 0.5;
+					explosionsBuf[i * 4 + 3] = e.maxRadius || 28;
 				}
-				ctx.clip();
-				ctx.clearRect(
-					-padding,
-					-padding,
-					mapSize.x + padding * 2,
-					mapSize.y + padding * 2,
+			}
+			this._glRenderer.uploadFx(
+				cityList || [],
+				battlesBuf,
+				explosionsBuf,
+				zoom,
+				showNonCapitalCities,
+				showBattleIndicators && isWar,
+			);
+
+			// Smooth GPU unit interpolation between worker snapshots
+			let interpAlpha = 1.0;
+			if (usingWasmBuffers && !isPaused && this._lastSnapshotMs > 0) {
+				const elapsed = now - this._lastSnapshotMs;
+				interpAlpha = Math.max(
+					0,
+					Math.min(1, elapsed / Math.max(16, this._snapshotIntervalMs)),
 				);
 			}
-		}
-		drawTerrain.call(this, {
-			theater: currentScenarioContext?.theater,
-			backgroundCtx,
-			padding,
-			createSurface: () => document.createElement("canvas"),
-			mapResolution,
-			viewBounds,
-			mapSize,
-			isAtlas,
-			isEditing,
-			worldWidthDeg,
-			worldHeightDeg,
-			viewportKey,
-			project,
-			renderStatic,
-			fullStaticRefresh,
-			partialControlRedraw,
-			dirtyControlPaintTiles,
-			viewMode,
-			showCountryLabels,
-			gridProjection,
-			isWar,
-			isPaused,
-			ctx,
-			currentZoom,
-			gridWidth,
-			staticCacheKey,
-			politicalStyleKey,
-			sideKey,
-			staticPaintXMax: staticPaintGridBounds.xMax,
-			staticPaintYMax: staticPaintGridBounds.yMax,
-			simFrameCount,
-			RENDER_LAYERS,
-			xMin,
-			xMax,
-			yMin,
-			yMax,
-			worldControlMap,
-			landMask,
-			sovereignSideMap,
-			dominantSideMap,
-			primaryOccupierMap,
-			gridHeight,
-			CONFIG,
-			regions,
-			vWidth,
-			vHeight,
-			staticVyStart,
-			staticVyEnd,
-			step,
-			staticVxStart,
-			staticVxEnd,
-			isStaticCellInPaintTiles,
-			occupationMap,
-			isSimplifiedMode,
-			isCustomTerrain,
-			mountainsEnabled,
-			terrain,
-			useSimplifiedBase,
-			biomeMask,
-			allianceViewEnabled,
-			allianceKeyById,
-			allianceColorByRoot,
-			countryMetadata,
-			sideColors,
-			rgbaRe,
-			disableCountryGradient,
-			getGridPoint,
-			sides,
-			allianceFlagMetaByRoot,
-			resolveRenderFlag,
-			onFlagLoad: () => {
-				influenceLayer?.invalidate?.(RENDER_LAYERS.STATIC);
-				influenceLayer?.render();
-			},
-			paintClippedFlag,
-			dpr,
-			staticLoopYMin,
-			staticLoopYMax,
-			staticLoopXMin,
-			staticLoopXMax,
-		});
 
-		if (renderStatic) backgroundCtx.restore();
-		// Let the browser composite unchanged map layers during normal viewing.
-		// Exports and recordings still receive the complete public canvas.
-		this._compositeLayers = cinematicMode || this._isCapturing === true;
-		for (const surface of [
-			this._backgroundSurface,
-			this._staticSurface,
-			this._labelsSurface,
-			this._overlaysSurface,
-		]) {
-			surface.style.display = this._compositeLayers ? "none" : "";
-		}
-		mainCtx.clearRect(0, 0, this._container.width, this._container.height);
-		mainCtx.save();
-		mainCtx.scale(dpr, dpr);
-		if (padding) mainCtx.translate(padding, padding);
-		if (this._compositeLayers) {
-			mainCtx.drawImage(
-				this._backgroundSurface,
-				0,
-				0,
-				this._container.width / dpr,
-				this._container.height / dpr,
-			);
-			mainCtx.drawImage(
-				this._staticSurface,
-				0,
-				0,
-				this._container.width / dpr,
-				this._container.height / dpr,
+			const seasonPhase = gameTimeDate
+				? (((gameTimeDate.month || 6) - 1) * 30.4375 +
+						(gameTimeDate.day || 15)) /
+					365.25
+				: 0.45;
+			const sunLon = ((((now * 0.01) % 360) + 540) % 360) - 180;
+
+			this._glRenderer.render(
+				{
+					isWar,
+					flagView: viewMode === "FLAG",
+					mountainsEnabled,
+					disableGradient: disableCountryGradient,
+					borderFadeEnabled,
+					showUnits: showUnitsVisually,
+					editingCountryId: editingCountryId || -1,
+					hoverCountryId: this._hoverCountryId,
+					gridRes: CONFIG.GRID_RES,
+					worldWidthDeg: worldWidthDeg || 360,
+					worldHeightDeg: worldHeightDeg || 180,
+					mapMode: mapMode ?? 0,
+					weatherEnabled: weatherEnabled !== false,
+					seasonPhase,
+					dayNightEnabled: Boolean(dayNightEnabled),
+					sunLon,
+				},
+				interpAlpha,
 			);
 		}
-		ctx = mainCtx;
 
-		drawAdminRegions.call(this, {
-			allowedCountryCodes: currentScenarioContext?.theater?.countryCodes,
-			ctx,
-			project,
-			viewBounds,
-			currentZoom,
-			viewportKey,
-			mapSize,
-			enabled:
-				showAdminRegions &&
-				!cinematicMode &&
-				gameMode !== "EDITOR" &&
-				gameMode !== "EDITOR_TEST" &&
-				worldWidthDeg === 360 &&
-				worldHeightDeg === 180,
-			isCustomTerrain,
-			onReady: () => {
-				if (!this._disposed) this.requestRender(RENDER_LAYERS.DYNAMIC);
-			},
-		});
-
-		drawOccupationOverlay.call(this, {
-			ctx,
-			source: currentScenarioContext?.historicalSource,
-			worldControlMap,
-			deJureMap,
-			landMask,
-			gridWidth,
-			gridHeight,
-			isWar,
-			dominantSideMap,
-			primaryOccupierMap,
-			sovereignSideMap,
-			res,
-			project,
-			viewportKey,
-			xMin,
-			xMax,
-			yMin,
-			yMax,
-			mapSize,
-			countryMetadata,
-			showCountryLabels,
-			now: performance.now(),
-		});
-
-		if (isWar && borderFadeEnabled)
-			drawControlFades({
-				ctx,
-				gridWidth,
-				res,
-				xMin,
-				xMax,
-				yMin,
-				yMax,
-				project,
-				sideColors,
+		// Update zoom- & frontline-reactive spatial battlefield audio (~8 Hz)
+		const audioNow = performance.now();
+		if (audioNow - (this._lastSoundscapeMs || 0) >= 120) {
+			this._lastSoundscapeMs = audioNow;
+			const battleCount = usingWasmBuffers
+				? Math.floor((this._wasmBattles?.length || 0) / 4)
+				: activeBattles?.length || 0;
+			const unitCount = usingWasmBuffers
+				? Math.floor((this._wasmUnits?.length || 0) / 6)
+				: units?.length || 0;
+			updateBattlefieldSoundscape({
+				isWar,
+				isPaused,
+				zoom: this._map.getZoom(),
+				simSpeed: simSpeed || 1,
+				activeBattles: battleCount,
+				unitsCount: unitCount,
 			});
-		if (isWar && showBattleIndicators)
-			drawEncirclementPockets({
-				ctx,
-				pockets: encirclementPockets,
-				gridWidth,
-				res,
-				xMin,
-				xMax,
-				yMin,
-				yMax,
-				project,
-				createSurface: () => document.createElement("canvas"),
-			});
+		}
 
-		// Pass 4: Selection Highlight
-		drawUnits.call(this, {
-			isAtlas,
-			gameState,
-			viewBounds,
-			explosions,
-			bombs,
-			isWar,
-			map,
-			showNonCapitalCities,
-			cities,
-			activeTheaterCities,
-			showUnitsVisually,
-			showBattleIndicators,
-			editingCountryId,
-			sides,
-			ctx,
-			dpr,
-			createSurface: () => document.createElement("canvas"),
-			onFlagLoad: () => this.requestRender(RENDER_LAYERS.DYNAMIC),
-			yMin,
-			yMax,
-			xMin,
-			xMax,
-			gridWidth,
-			worldControlMap,
-			getGridPoint,
-			sideColors,
-			rgbaRe,
-			countryMetadata,
-			project,
-			bases,
-			getGridIndex,
-			dominantSideMap,
-			sideInfluenceMaps,
-			UNIT_HASH_CELL_SIZE,
-			unitSpatialHash,
-			CONFIG,
-			allianceViewEnabled,
-			allianceKeyById,
-			soldiersPerUnit,
-			getFormationStrengthBadge,
-			drawFormationStrengthBadge,
-			activeBattles,
-			simFrameCount,
-		});
-		mainCtx.restore();
-		this._invalidLayers &= ~RENDER_LAYERS.DYNAMIC;
+		// Pass 2: Lightweight 2D overlay (labels, cities, missiles, admin-1, editor frame, cinematic HUD)
+		this._renderOverlay(isWar, usingWasmBuffers);
 
-		drawLabels.call(this, {
-			units,
-			frontlines: _frontlinePolys,
-			soldiersPerUnit,
-			sideColors,
-			landMask,
-			getGridIndex,
-			padding,
-			viewBounds,
-			isAtlas,
-			viewportKey,
-			isWar,
-			hideCurvedLabels,
-			showCountryLabels,
-			cinematicMode,
-			sideKey,
-			simSpeed,
-			simFrameCount,
-			isPaused,
-			RENDER_LAYERS,
-			mainCtx,
-			dpr,
-			ctx,
-			regions: this._labelRegions || [],
-			countryMetadata,
-			MAX_SIDES,
-			sides,
-			map,
-			CONFIG,
-			project,
-		});
+		this._invalidLayers = RENDER_LAYERS.NONE;
 
-		drawOverlays.call(this, {
-			padding,
-			viewportKey,
-			isWar,
-			showWarPlans,
-			showArmyDiagnostics,
-			isCustomTerrain,
-			refAboveTerrain,
-			referenceImageUrl,
-			refOpacity,
-			simFrameCount,
-			isPaused,
-			RENDER_LAYERS,
-			mainCtx,
-			dpr,
-			ctx,
-			gameMode,
-			referenceOverlay,
-			godModeActive,
-			map,
-			worldWidthDeg,
-			worldHeightDeg,
-			mapRuntime,
-			getAiOperationsSnapshot,
-			_aiDebugPlans,
-			_navalPlan,
-			_navalSupplyPlan,
-			_transportPlan,
-			_coastalDefensePlan,
-			_neutralGarrisonPlan,
-			drawAiOperationsOverlay,
-			project,
-			sideColors,
-			_warPlan,
-			sides,
-			rgbaRe,
-		});
-		this._gpu?.setCamera();
-		this._renderedZoom = currentZoom;
-		this._renderedCenter = map.getCenter();
-		this._lastCameraPaintTime = performance.now();
-		this._commitZoomSettle();
-
-		if (_r0)
+		if (_r0) {
 			window.__perf.render =
-				(window.__perf.render || 0) + performance.now() - _r0;
+				(window.__perf.render || 0) + (performance.now() - _r0);
+		}
 	},
 
-	getBezierPoint: (t, p0, p1, p2, p3) => {
-		const cx = 3 * (p1.x - p0.x);
-		const bx = 3 * (p2.x - p1.x) - cx;
-		const ax = p3.x - p0.x - cx - bx;
-		const cy = 3 * (p1.y - p0.y);
-		const by = 3 * (p2.y - p1.y) - cy;
-		const ay = p3.y - p0.y - cy - by;
-		const x = ax * t ** 3 + bx * t ** 2 + cx * t + p0.x;
-		const y = ay * t ** 3 + by * t ** 2 + cy * t + p0.y;
-		return { x, y };
+	_renderOverlay: function (isWar, usingWasmBuffers) {
+		if (!this._container || !this._map) return;
+		this._resizeOverlay();
+		const ctx = this._container.getContext("2d");
+		if (!ctx) return;
+		const dpr = this._dpr || 1;
+		const width = this._cssWidth;
+		const height = this._cssHeight;
+
+		ctx.setTransform(1, 0, 0, 1, 0, 0);
+		ctx.clearRect(0, 0, this._container.width, this._container.height);
+
+		// In cinematic recording / capture mode, composite WebGL map directly onto _container
+		if ((cinematicMode || this._isCapturing) && this._glRenderer?.canvas) {
+			ctx.drawImage(
+				this._glRenderer.canvas,
+				0,
+				0,
+				this._container.width,
+				this._container.height,
+			);
+		}
+
+		ctx.save();
+		ctx.scale(dpr, dpr);
+
+		const project = (lat, lng) =>
+			this._map.latLngToContainerPoint(mapRuntime.latLng(lat, lng));
+		const zoom = this._map.getZoom();
+		const mapSize = this._map.getSize();
+		const viewBounds = this._map.getBounds();
+		const viewportKey = `${Math.round(zoom * 100)}:${Math.round(this._map.getCenter().lat * 100)}:${Math.round(this._map.getCenter().lng * 100)}:${width}x${height}`;
+
+		// Reference image overlay above terrain when enabled in Editor
+		if (
+			refAboveTerrain &&
+			referenceImageUrl &&
+			referenceOverlay?.image?.complete &&
+			referenceOverlay?.bounds
+		) {
+			const sw = project(
+				referenceOverlay.bounds.getSouth(),
+				referenceOverlay.bounds.getWest(),
+			);
+			const ne = project(
+				referenceOverlay.bounds.getNorth(),
+				referenceOverlay.bounds.getEast(),
+			);
+			ctx.save();
+			ctx.globalAlpha = refOpacity ?? 0.5;
+			ctx.drawImage(
+				referenceOverlay.image,
+				sw.x,
+				ne.y,
+				ne.x - sw.x,
+				sw.y - ne.y,
+			);
+			ctx.restore();
+		}
+
+		// Custom world bounds frame in Editor
+		if (
+			(gameMode === "EDITOR" || gameMode === "EDITOR_TEST") &&
+			(worldWidthDeg < 360 || worldHeightDeg < 180)
+		) {
+			const hw = worldWidthDeg * 0.5;
+			const hh = worldHeightDeg * 0.5;
+			const tl = project(hh, -hw);
+			const br = project(-hh, hw);
+			ctx.save();
+			ctx.strokeStyle = "rgba(232, 198, 128, 0.7)";
+			ctx.lineWidth = 1.5;
+			ctx.setLineDash([6, 4]);
+			ctx.strokeRect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
+			ctx.restore();
+		}
+
+		// Optional Admin-1 subdivision borders
+		if (
+			showAdminRegions &&
+			!cinematicMode &&
+			gameMode !== "EDITOR" &&
+			gameMode !== "EDITOR_TEST" &&
+			worldWidthDeg === 360 &&
+			worldHeightDeg === 180
+		) {
+			drawAdminRegions.call(this, {
+				allowedCountryCodes: currentScenarioContext?.theater?.countryCodes,
+				ctx,
+				project,
+				viewBounds,
+				currentZoom: zoom,
+				viewportKey,
+				mapSize,
+				enabled: true,
+				isCustomTerrain,
+				onReady: () => {
+					if (!this._disposed) this.requestRender(RENDER_LAYERS.OVERLAYS);
+				},
+			});
+		}
+
+		// Autonomous HOI4 AI Operational Spearhead & Pincer battleplan arrows
+		if (isWar && showWarPlans && this._wasmPlans?.length) {
+			this._drawAiSpearheads(ctx, project, width, height);
+		}
+
+		// Active missile/bomb trajectories & living Air War / Naval convoy wakes
+		if (isWar) {
+			this._drawNavalWakes(ctx, project, width, height, usingWasmBuffers);
+			this._drawAirPatrols(ctx, project, width, height, zoom, usingWasmBuffers);
+			this._drawBombs(ctx, project, usingWasmBuffers);
+		}
+
+		// Country name labels
+		if (showCountryLabels && countryMetadata?.length && worldControlMap) {
+			if (this._labelsDirty || this._labelAnchors.length === 0) {
+				this._labelsDirty = false;
+				this._lastLabelRefreshMs = performance.now();
+				this._labelAnchors = computeLabelAnchors(
+					worldControlMap,
+					isWar ? primaryOccupierMap : null,
+					landMask,
+					gridWidth,
+					gridHeight,
+					isWar,
+					CONFIG.GRID_RES,
+					countryMetadata.length,
+				);
+			}
+			this._drawCountryLabels(ctx, project, width, height);
+		}
+
+		// City names when zoomed in
+		if (zoom >= 5 && cities?.length) {
+			this._drawCityLabels(ctx, project, zoom, width, height, isWar);
+		}
+
+		// Frontline soldier counts during war
+		if (isWar && !hideCurvedLabels) {
+			this._drawFrontSoldierCounts(
+				ctx,
+				project,
+				width,
+				height,
+				usingWasmBuffers,
+			);
+		}
+
+		// Floating Pocket Wipe operational callouts
+		if (isWar && this._pocketCallouts?.length) {
+			const stillAlive = this._drawPocketCallouts(ctx, project, width, height);
+			if (stillAlive && !this._disposed) {
+				this.requestRender(RENDER_LAYERS.OVERLAYS);
+			}
+		}
+
+		// Cinematic recording casualty overlay
+		if (isWar && cinematicMode) {
+			this.drawCasualtiesOnCanvas(ctx);
+		}
+
+		ctx.restore();
 	},
 
-	getBezierTangent: (t, p0, p1, p2, p3) => {
-		const cx = 3 * (p1.x - p0.x);
-		const bx = 3 * (p2.x - p1.x) - cx;
-		const ax = p3.x - p0.x - cx - bx;
-		const cy = 3 * (p1.y - p0.y);
-		const by = 3 * (p2.y - p1.y) - cy;
-		const ay = p3.y - p0.y - cy - by;
-		const dx = 3 * ax * t ** 2 + 2 * bx * t + cx;
-		const dy = 3 * ay * t ** 2 + 2 * by * t + cy;
-		return Math.atan2(dy, dx);
+	_drawAiSpearheads: function (ctx, project, width, height) {
+		const plans = this._wasmPlans;
+		if (!plans?.length) return;
+		const dashOffset = -(performance.now() * 0.028) % 28;
+		ctx.save();
+		ctx.lineCap = "round";
+		ctx.lineJoin = "round";
+
+		for (let i = 0; i + 7 < plans.length; i += 8) {
+			const side = Math.round(plans[i]);
+			const kind = Math.round(plans[i + 1]);
+			const p0 = project(plans[i + 3], plans[i + 2]);
+			const pm = project(plans[i + 5], plans[i + 4]);
+			const p1 = project(plans[i + 7], plans[i + 6]);
+
+			// Skip arrows fully outside viewport
+			const minX = Math.min(p0.x, pm.x, p1.x);
+			const maxX = Math.max(p0.x, pm.x, p1.x);
+			const minY = Math.min(p0.y, pm.y, p1.y);
+			const maxY = Math.max(p0.y, pm.y, p1.y);
+			if (maxX < -60 || minX > width + 60 || maxY < -60 || minY > height + 60) {
+				continue;
+			}
+			const span = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+			if (span < 18) continue;
+
+			const baseColor = sideColors[side] || "rgba(216, 178, 92, 1)";
+			const ribbonFill = baseColor.replace(
+				rgbaRe,
+				kind === 0 ? "0.34)" : "0.24)",
+			);
+			const solidColor = baseColor.replace(rgbaRe, "0.92)");
+			const ribbonW =
+				kind === 0
+					? Math.min(14, Math.max(7, span * 0.055))
+					: Math.min(9, Math.max(5, span * 0.038));
+
+			// Compute quadratic control point so curve passes smoothly near pm
+			const ctrlX = 2 * pm.x - 0.5 * (p0.x + p1.x);
+			const ctrlY = 2 * pm.y - 0.5 * (p0.y + p1.y);
+
+			// Tangent at endpoint for crisp HOI4 spearhead arrowhead
+			let tx = p1.x - ctrlX;
+			let ty = p1.y - ctrlY;
+			const tLen = Math.hypot(tx, ty) || 1;
+			tx /= tLen;
+			ty /= tLen;
+			const headLen =
+				kind === 0
+					? Math.max(13, ribbonW * 1.45)
+					: Math.max(10, ribbonW * 1.35);
+			const headHalfW = kind === 0 ? ribbonW * 0.95 : ribbonW * 0.88;
+			const tipBaseX = p1.x - tx * (headLen * 0.72);
+			const tipBaseY = p1.y - ty * (headLen * 0.72);
+
+			// Dark casing under-stroke for cartographic readability
+			ctx.strokeStyle = "rgba(10, 12, 16, 0.52)";
+			ctx.lineWidth = ribbonW + 3;
+			ctx.setLineDash([]);
+			ctx.beginPath();
+			ctx.moveTo(p0.x, p0.y);
+			ctx.quadraticCurveTo(ctrlX, ctrlY, tipBaseX, tipBaseY);
+			ctx.stroke();
+
+			// Translucent faction-colored corridor body
+			ctx.strokeStyle = ribbonFill;
+			ctx.lineWidth = ribbonW;
+			ctx.beginPath();
+			ctx.moveTo(p0.x, p0.y);
+			ctx.quadraticCurveTo(ctrlX, ctrlY, tipBaseX, tipBaseY);
+			ctx.stroke();
+
+			// Animated marching brass/ivory thrust centerline
+			ctx.strokeStyle =
+				kind === 0 ? "rgba(248, 224, 152, 0.88)" : "rgba(232, 222, 198, 0.72)";
+			ctx.lineWidth = kind === 0 ? 2.0 : 1.4;
+			ctx.setLineDash(kind === 0 ? [9, 6] : [5, 5]);
+			ctx.lineDashOffset = dashOffset;
+			ctx.beginPath();
+			ctx.moveTo(p0.x, p0.y);
+			ctx.quadraticCurveTo(ctrlX, ctrlY, tipBaseX, tipBaseY);
+			ctx.stroke();
+			ctx.setLineDash([]);
+			ctx.lineDashOffset = 0;
+
+			// Spearhead arrowhead triangle
+			const nx = -ty;
+			const ny = tx;
+			ctx.fillStyle = solidColor;
+			ctx.strokeStyle = "rgba(12, 12, 14, 0.85)";
+			ctx.lineWidth = 1.4;
+			ctx.beginPath();
+			ctx.moveTo(p1.x, p1.y);
+			ctx.lineTo(
+				p1.x - tx * headLen + nx * headHalfW,
+				p1.y - ty * headLen + ny * headHalfW,
+			);
+			ctx.lineTo(p1.x - tx * (headLen * 0.72), p1.y - ty * (headLen * 0.72));
+			ctx.lineTo(
+				p1.x - tx * headLen - nx * headHalfW,
+				p1.y - ty * headLen - ny * headHalfW,
+			);
+			ctx.closePath();
+			ctx.fill();
+			ctx.stroke();
+		}
+		ctx.restore();
 	},
 
-	drawTextOnCurve: function (
-		ctx,
-		text,
-		p0,
-		p1,
-		p2,
-		p3,
-		fontSize,
-		letterSpacing,
-		atlas = false,
-	) {
-		if (!text || Number.isNaN(fontSize) || fontSize <= 0) return;
-		ctx.font = atlas
-			? `500 ${fontSize}px "Barlow Condensed", "Arial Narrow", sans-serif`
-			: `bold ${fontSize}px "Times New Roman", Times, serif`;
+	_drawPocketCallouts: function (ctx, project, width, height) {
+		const now = performance.now();
+		const durationMs = 4200;
+		const kept = [];
+		ctx.save();
 		ctx.textAlign = "center";
 		ctx.textBaseline = "middle";
+		ctx.font = '800 10.5px "JetBrains Mono", ui-monospace, monospace';
 
-		const chars = text.split("");
-		const charCount = chars.length;
+		for (let i = 0; i < this._pocketCallouts.length; i++) {
+			const c = this._pocketCallouts[i];
+			const age = now - c.bornAt;
+			if (age >= durationMs) continue;
+			kept.push(c);
 
-		// Calculate total path length roughly
-		const samples = 10;
-		let length = 0;
-		let prev = p0;
-		for (let i = 1; i <= samples; i++) {
-			const curr = this.getBezierPoint(i / samples, p0, p1, p2, p3);
-			length += Math.sqrt((curr.x - prev.x) ** 2 + (curr.y - prev.y) ** 2);
-			prev = curr;
+			const p = project(c.lat, c.lng);
+			if (p.x < -120 || p.x > width + 120 || p.y < -60 || p.y > height + 60) {
+				continue;
+			}
+			const t = age / durationMs;
+			const alpha =
+				t < 0.1 ? t / 0.1 : t > 0.72 ? Math.max(0, (1 - t) / 0.28) : 1;
+			const riseY = p.y - 26 - t * 38;
+			const capturedLabel =
+				c.capturedMen >= 1_000_000
+					? `${(c.capturedMen / 1_000_000).toFixed(1)}M`
+					: `${(c.capturedMen / 1000).toFixed(1)}K`;
+			const text = `POCKET WIPED · ${capturedLabel} CAPTURED`;
+			const tw = ctx.measureText(text).width + 20;
+			const bh = 22;
+			const bx = Math.round(p.x - tw * 0.5);
+			const by = Math.round(riseY - bh * 0.5);
+
+			ctx.globalAlpha = alpha;
+			ctx.fillStyle = "rgba(38, 12, 14, 0.94)";
+			ctx.fillRect(bx, by, tw, bh);
+			ctx.strokeStyle = "#e0b65c";
+			ctx.lineWidth = 1.25;
+			ctx.strokeRect(bx + 0.5, by + 0.5, tw - 1, bh - 1);
+			ctx.fillStyle = "#c83b3b";
+			ctx.fillRect(bx + 1, by + 1, 3, bh - 2);
+			ctx.fillStyle = "#f7e7be";
+			ctx.fillText(text, p.x + 1, riseY + 0.5);
+		}
+		ctx.restore();
+		this._pocketCallouts = kept;
+		return kept.length > 0;
+	},
+
+	_drawNavalWakes: function (ctx, project, width, height, usingWasmBuffers) {
+		if (!usingWasmBuffers || !this._wasmUnits?.length) return;
+		const f32 = this._wasmUnits;
+		const u32 = new Uint32Array(f32.buffer, f32.byteOffset, f32.length);
+		const pulse = (performance.now() * 0.0025) % 1;
+		ctx.save();
+		ctx.lineCap = "round";
+		let drawn = 0;
+		for (let i = 0; i + 5 < f32.length && drawn < 120; i += 6) {
+			const bits = u32[i + 4];
+			const flags = (bits >>> 20) & 0x7f;
+			if ((flags & 1) === 0) continue; // only units currently at sea
+			const p0 = project(f32[i + 1], f32[i]);
+			const p1 = project(f32[i + 3], f32[i + 2]);
+			if (p1.x < -30 || p1.x > width + 30 || p1.y < -30 || p1.y > height + 30) {
+				continue;
+			}
+			const dx = p1.x - p0.x;
+			const dy = p1.y - p0.y;
+			const len = Math.hypot(dx, dy);
+			const dirX = len > 0.05 ? dx / len : 1;
+			const dirY = len > 0.05 ? dy / len : 0;
+			const nx = -dirY;
+			const ny = dirX;
+			const tailX = p1.x - dirX * (12 + pulse * 6);
+			const tailY = p1.y - dirY * (12 + pulse * 6);
+
+			// Twin crisp V-wake foam lines behind naval transport / amphibious craft
+			ctx.strokeStyle = "rgba(186, 232, 245, 0.42)";
+			ctx.lineWidth = 1.25;
+			ctx.beginPath();
+			ctx.moveTo(p1.x - dirX * 3, p1.y - dirY * 3);
+			ctx.lineTo(tailX + nx * 5.5, tailY + ny * 5.5);
+			ctx.moveTo(p1.x - dirX * 3, p1.y - dirY * 3);
+			ctx.lineTo(tailX - nx * 5.5, tailY - ny * 5.5);
+			ctx.stroke();
+			drawn++;
+		}
+		ctx.restore();
+	},
+
+	_drawAirPatrols: function (
+		ctx,
+		project,
+		width,
+		height,
+		zoom,
+		usingWasmBuffers,
+	) {
+		if (!showUnitsVisually || zoom < 2.2) return;
+		const now = performance.now();
+		const battles = usingWasmBuffers ? this._wasmBattles : null;
+		const battleCount = battles ? Math.floor(battles.length / 4) : 0;
+
+		if (!this._airWings) this._airWings = [];
+		if (!this._flakPuffs) this._flakPuffs = [];
+
+		// Refresh air patrol squadrons over active battle hotspots every ~1.2s
+		if (now - (this._lastAirSyncMs || 0) >= 1200) {
+			this._lastAirSyncMs = now;
+			const targetWings = Math.min(
+				14,
+				Math.max(0, Math.ceil(battleCount * 0.45)),
+			);
+			if (battleCount === 0) {
+				this._airWings.length = 0;
+			} else {
+				if (this._airWings.length > targetWings) {
+					this._airWings.length = targetWings;
+				}
+				while (this._airWings.length < targetWings) {
+					const bi = Math.floor(Math.random() * battleCount) * 4;
+					const bLng = battles[bi];
+					const bLat = battles[bi + 1];
+					const sideMask = Math.round(battles[bi + 3]);
+					let side = 0;
+					for (let s = 0; s < 8; s++) {
+						if ((sideMask & (1 << s)) !== 0) {
+							if (Math.random() < 0.55 || side === 0) side = s;
+						}
+					}
+					this._airWings.push({
+						lat: bLat,
+						lng: bLng,
+						rx: 0.55 + Math.random() * 0.85,
+						ry: 0.35 + Math.random() * 0.65,
+						phase: Math.random() * Math.PI * 2,
+						speed:
+							(Math.random() < 0.5 ? 1 : -1) *
+							(0.0014 + Math.random() * 0.0012),
+						side,
+						bornAt: now,
+						lifeMs: 11_000 + Math.random() * 8_000,
+					});
+				}
+				for (let w = 0; w < this._airWings.length; w++) {
+					const wing = this._airWings[w];
+					if (now - wing.bornAt > wing.lifeMs) {
+						const bi = Math.floor(Math.random() * battleCount) * 4;
+						wing.lng = battles[bi];
+						wing.lat = battles[bi + 1];
+						wing.bornAt = now;
+					}
+					if (this._flakPuffs.length < 18 && Math.random() < 0.28) {
+						this._flakPuffs.push({
+							lat: wing.lat + (Math.random() - 0.5) * 0.5,
+							lng: wing.lng + (Math.random() - 0.5) * 0.6,
+							bornAt: now,
+						});
+					}
+				}
+			}
 		}
 
-		const charWidth = fontSize * 0.6;
-		const totalTextWidth = charCount * (charWidth + letterSpacing);
+		if (this._airWings.length === 0 && this._flakPuffs.length === 0) return;
 
-		// Center the text on the path
-		const startT = 0.5 - (totalTextWidth / length) * 0.5;
-		const stepT = totalTextWidth / length / charCount;
+		ctx.save();
+		const simMult = isPaused
+			? 0
+			: Math.min(3.0, Math.max(0.5, (simSpeed || 1) * 0.65));
 
-		const isZooming = this._zooming;
-		chars.forEach((char, i) => {
-			const t = startT + i * stepT + stepT / 2;
-			if (t < 0 || t > 1) return;
+		// Draw AA flak bursts
+		const aliveFlak = [];
+		for (let i = 0; i < this._flakPuffs.length; i++) {
+			const f = this._flakPuffs[i];
+			const age = now - f.bornAt;
+			if (age > 750) continue;
+			aliveFlak.push(f);
+			const p = project(f.lat, f.lng);
+			if (p.x < -20 || p.x > width + 20 || p.y < -20 || p.y > height + 20)
+				continue;
+			const t = age / 750;
+			const rad = 2.5 + t * 7.5;
+			ctx.globalAlpha = (1 - t) * 0.72;
+			ctx.strokeStyle = t < 0.25 ? "#ffd87a" : "rgba(180, 186, 194, 0.75)";
+			ctx.lineWidth = 1.3;
+			ctx.beginPath();
+			ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
+			ctx.stroke();
+		}
+		this._flakPuffs = aliveFlak;
 
-			const pos = this.getBezierPoint(t, p0, p1, p2, p3);
-			const angle = this.getBezierTangent(t, p0, p1, p2, p3);
+		// Draw orbiting fighter/strike wings + fading twin contrails
+		for (let i = 0; i < this._airWings.length; i++) {
+			const w = this._airWings[i];
+			if (simMult > 0) {
+				w.phase += w.speed * 16.67 * simMult;
+			}
+			const curLng = w.lng + Math.cos(w.phase) * w.rx;
+			const curLat = w.lat + Math.sin(w.phase) * w.ry;
+			const p = project(curLat, curLng);
+			if (p.x < -40 || p.x > width + 40 || p.y < -40 || p.y > height + 40)
+				continue;
+
+			const trailSteps = 6;
+			ctx.beginPath();
+			for (let k = trailSteps; k >= 0; k--) {
+				const ph = w.phase - w.speed * 180 * k;
+				const tp = project(
+					w.lat + Math.sin(ph) * w.ry,
+					w.lng + Math.cos(ph) * w.rx,
+				);
+				if (k === trailSteps) ctx.moveTo(tp.x, tp.y);
+				else ctx.lineTo(tp.x, tp.y);
+			}
+			ctx.globalAlpha = 0.34;
+			ctx.strokeStyle = "rgba(232, 240, 248, 0.85)";
+			ctx.lineWidth = 1.3;
+			ctx.stroke();
+
+			const prevPh = w.phase - w.speed * 60;
+			const pp = project(
+				w.lat + Math.sin(prevPh) * w.ry,
+				w.lng + Math.cos(prevPh) * w.rx,
+			);
+			const ang = Math.atan2(p.y - pp.y, p.x - pp.x);
+			const accent = (sideColors[w.side] || "rgba(232, 198, 128, 1)").replace(
+				rgbaRe,
+				"1)",
+			);
 
 			ctx.save();
-			ctx.translate(pos.x, pos.y);
-			ctx.rotate(angle);
-
-			// Optimization: Skip expensive stroke operations for labels during active zoom/pan
-			if (!isZooming) {
-				ctx.strokeStyle = "rgba(0,0,0,0.8)";
-				ctx.lineWidth = atlas ? 1.5 : Math.max(2, fontSize / 5);
-				ctx.strokeText(char, 0, 0);
-			}
-			ctx.fillStyle = atlas ? "#e5dcc7" : "white";
-			ctx.fillText(char, 0, 0);
-
+			ctx.translate(p.x, p.y);
+			ctx.rotate(ang);
+			ctx.globalAlpha = 0.92;
+			ctx.fillStyle = "#e6e2d4";
+			ctx.strokeStyle = "rgba(12, 14, 18, 0.88)";
+			ctx.lineWidth = 1.0;
+			ctx.beginPath();
+			ctx.moveTo(6.5, 0);
+			ctx.lineTo(-1.5, -5.5);
+			ctx.lineTo(-3.2, -1.5);
+			ctx.lineTo(-6.2, -3.0);
+			ctx.lineTo(-5.0, 0);
+			ctx.lineTo(-6.2, 3.0);
+			ctx.lineTo(-3.2, 1.5);
+			ctx.lineTo(-1.5, 5.5);
+			ctx.closePath();
+			ctx.fill();
+			ctx.stroke();
+			ctx.fillStyle = accent;
+			ctx.fillRect(-2.5, -1.0, 5.0, 2.0);
 			ctx.restore();
-		});
+		}
+		ctx.restore();
+	},
+
+	_drawBombs: function (ctx, project, usingWasmBuffers) {
+		if (usingWasmBuffers && this._wasmBombs?.length) {
+			const arr = this._wasmBombs;
+			ctx.save();
+			for (let i = 0; i < arr.length; i += 6) {
+				const curLng = arr[i];
+				const curLat = arr[i + 1];
+				const startLng = arr[i + 2];
+				const startLat = arr[i + 3];
+				const prog = arr[i + 4];
+				const p0 = project(startLat, startLng);
+				const pc = project(curLat, curLng);
+				const arcLift = Math.sin(Math.min(1, Math.max(0, prog)) * Math.PI) * 38;
+				const cx = pc.x;
+				const cy = pc.y - arcLift;
+
+				// Glowing tactical ballistic trajectory arc
+				ctx.setLineDash([4, 3]);
+				ctx.strokeStyle = "rgba(229, 169, 60, 0.76)";
+				ctx.lineWidth = 1.4;
+				ctx.beginPath();
+				ctx.moveTo(p0.x, p0.y);
+				ctx.quadraticCurveTo(
+					(p0.x + cx) * 0.5,
+					(p0.y + cy) * 0.5 - arcLift * 0.65,
+					cx,
+					cy,
+				);
+				ctx.stroke();
+				ctx.setLineDash([]);
+
+				// Radar target diamond warhead
+				ctx.fillStyle = "#f4c86a";
+				ctx.strokeStyle = "#d94a4a";
+				ctx.lineWidth = 1.2;
+				ctx.beginPath();
+				ctx.moveTo(cx, cy - 4);
+				ctx.lineTo(cx + 4, cy);
+				ctx.lineTo(cx, cy + 4);
+				ctx.lineTo(cx - 4, cy);
+				ctx.closePath();
+				ctx.fill();
+				ctx.stroke();
+			}
+			ctx.restore();
+			return;
+		}
+		if (!bombs?.length) return;
+		ctx.save();
+		for (const b of bombs) {
+			const p0 = project(b.startLat ?? b.lat, b.startLng ?? b.lng);
+			const p1 = project(b.targetLat ?? b.lat, b.targetLng ?? b.lng);
+			const prog = b.progress ?? 0.5;
+			const cx = p0.x + (p1.x - p0.x) * prog;
+			const cy = p0.y + (p1.y - p0.y) * prog - Math.sin(prog * Math.PI) * 35;
+			ctx.setLineDash([4, 3]);
+			ctx.strokeStyle = "rgba(229, 169, 60, 0.78)";
+			ctx.lineWidth = 1.4;
+			ctx.beginPath();
+			ctx.moveTo(p0.x, p0.y);
+			ctx.lineTo(cx, cy);
+			ctx.stroke();
+			ctx.setLineDash([]);
+			ctx.fillStyle = "#f4c86a";
+			ctx.beginPath();
+			ctx.arc(cx, cy, 3, 0, Math.PI * 2);
+			ctx.fill();
+		}
+		ctx.restore();
+	},
+
+	_drawCountryLabels: function (ctx, project, width, height) {
+		const occupied = [];
+		ctx.save();
+		ctx.textAlign = "center";
+		ctx.textBaseline = "middle";
+		ctx.lineJoin = "round";
+
+		for (let i = 0; i < this._labelAnchors.length; i++) {
+			const a = this._labelAnchors[i];
+			const meta = countryMetadata[a.id - 1];
+			if (!meta) continue;
+			const pCenter = project(a.lat, a.lng);
+			if (
+				pCenter.x < -80 ||
+				pCenter.x > width + 80 ||
+				pCenter.y < -40 ||
+				pCenter.y > height + 40
+			) {
+				continue;
+			}
+			const pMin = project(a.minLat, a.minLng);
+			const pMax = project(a.maxLat, a.maxLng);
+			const bw = Math.abs(pMax.x - pMin.x);
+			const bh = Math.abs(pMax.y - pMin.y);
+			const span = Math.sqrt(bw * bh);
+			const fontSize = Math.min(34, Math.max(0, span / 6.2));
+			if (fontSize < 9) continue;
+
+			const rawLabel = String(
+				meta.displayName || meta.name || "",
+			).toUpperCase();
+			if (!rawLabel) continue;
+			const label =
+				fontSize >= 13 && rawLabel.length <= 16
+					? rawLabel.split("").join("\u2009")
+					: rawLabel;
+
+			const estW = rawLabel.length * fontSize * 0.78;
+			const estH = fontSize * 1.25;
+			const left = pCenter.x - estW * 0.5;
+			const top = pCenter.y - estH * 0.5;
+
+			let overlaps = false;
+			for (let j = 0; j < occupied.length; j++) {
+				const o = occupied[j];
+				if (
+					left < o.right &&
+					left + estW > o.left &&
+					top < o.bottom &&
+					top + estH > o.top
+				) {
+					overlaps = true;
+					break;
+				}
+			}
+			if (overlaps) continue;
+			occupied.push({
+				left,
+				top,
+				right: left + estW,
+				bottom: top + estH,
+			});
+
+			// Paradox grand-strategy engraved serif cartographic typography
+			ctx.font = `900 ${Math.round(fontSize)}px "Playfair Display", Georgia, serif`;
+			ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
+			ctx.shadowBlur = Math.max(4, fontSize * 0.28);
+			ctx.shadowOffsetY = 1.5;
+			ctx.lineWidth = Math.max(2.0, fontSize * 0.12);
+			ctx.strokeStyle = "rgba(10, 9, 7, 0.78)";
+			ctx.strokeText(label, pCenter.x, pCenter.y);
+			ctx.fillStyle = "rgba(238, 229, 206, 0.92)";
+			ctx.fillText(label, pCenter.x, pCenter.y);
+			ctx.shadowBlur = 0;
+			ctx.shadowOffsetY = 0;
+		}
+		ctx.restore();
+	},
+
+	_drawCityLabels: (ctx, project, zoom, width, height, isWar) => {
+		const list =
+			isWar && activeTheaterCities?.length ? activeTheaterCities : cities;
+		const minPop = zoom >= 7 ? 0 : zoom >= 6 ? 150_000 : 800_000;
+		const placed = [];
+		const seenNames = new Set();
+		ctx.save();
+		ctx.textAlign = "left";
+		ctx.textBaseline = "middle";
+		ctx.lineJoin = "round";
+		let drawn = 0;
+		for (let i = 0; i < list.length && drawn < 90; i++) {
+			const c = list[i];
+			if (!c.isCapital && (!showNonCapitalCities || (c.pop || 0) < minPop)) {
+				continue;
+			}
+			const name = String(c.name || "").trim();
+			if (!name) continue;
+			const nameKey = name.toLowerCase();
+			if (seenNames.has(nameKey)) continue;
+			const p = project(c.lat, c.lng);
+			if (p.x < 12 || p.x > width - 60 || p.y < 52 || p.y > height - 20)
+				continue;
+
+			const fontPx = c.isCapital ? 11.5 : 9.5;
+			ctx.font = c.isCapital
+				? `700 ${fontPx}px "Playfair Display", Georgia, serif`
+				: `600 ${fontPx}px "Segoe UI", system-ui, sans-serif`;
+			const text = c.isCapital ? name.toUpperCase() : name;
+			const tw = ctx.measureText(text).width;
+			const box = {
+				left: p.x + 7,
+				top: p.y - 7,
+				right: p.x + 13 + tw,
+				bottom: p.y + 7,
+			};
+			if (
+				placed.some(
+					(o) =>
+						box.left < o.right &&
+						box.right > o.left &&
+						box.top < o.bottom &&
+						box.bottom > o.top,
+				)
+			) {
+				continue;
+			}
+			seenNames.add(nameKey);
+			placed.push(box);
+
+			ctx.lineWidth = 2.6;
+			ctx.strokeStyle = "rgba(8, 7, 6, 0.90)";
+			ctx.strokeText(text, p.x + 9, p.y);
+			ctx.fillStyle = c.isCapital ? "#f0cf7b" : "rgba(225, 218, 202, 0.88)";
+			ctx.fillText(text, p.x + 9, p.y);
+			drawn++;
+		}
+		ctx.restore();
+	},
+
+	_drawFrontSoldierCounts: function (
+		ctx,
+		project,
+		width,
+		height,
+		usingWasmBuffers,
+	) {
+		const clusters = new Map();
+		const nom = CONFIG.UNIT_TO_SOLDIER_RATIO || 10_000;
+
+		if (usingWasmBuffers && this._wasmUnits?.length) {
+			const f32 = this._wasmUnits;
+			const u32 = new Uint32Array(f32.buffer, f32.byteOffset, f32.length);
+			for (let i = 0; i < f32.length; i += 6) {
+				const lng = f32[i + 2];
+				const lat = f32[i + 3];
+				const bits = u32[i + 4];
+				const side = (bits >>> 16) & 0xf;
+				const str = f32[i + 5];
+				const personnel = str * nom;
+				const bx = Math.floor((lng + 180) / 8);
+				const by = Math.floor((lat + 90) / 8);
+				const key = (side << 16) | (by << 8) | bx;
+				let cl = clusters.get(key);
+				if (!cl) {
+					cl = { side, personnel: 0, latSum: 0, lngSum: 0, count: 0 };
+					clusters.set(key, cl);
+				}
+				cl.personnel += personnel;
+				cl.latSum += lat;
+				cl.lngSum += lng;
+				cl.count++;
+			}
+		} else if (units?.length) {
+			for (let i = 0; i < units.length; i++) {
+				const u = units[i];
+				const personnel = u.personnel || nom;
+				const bx = Math.floor((u.lng + 180) / 8);
+				const by = Math.floor((u.lat + 90) / 8);
+				const key = (u.sideIndex << 16) | (by << 8) | bx;
+				let cl = clusters.get(key);
+				if (!cl) {
+					cl = {
+						side: u.sideIndex,
+						personnel: 0,
+						latSum: 0,
+						lngSum: 0,
+						count: 0,
+					};
+					clusters.set(key, cl);
+				}
+				cl.personnel += personnel;
+				cl.latSum += u.lat;
+				cl.lngSum += u.lng;
+				cl.count++;
+			}
+		}
+
+		if (clusters.size === 0) return;
+
+		ctx.save();
+		ctx.font = '700 10px "JetBrains Mono", ui-monospace, monospace';
+		ctx.textAlign = "left";
+		ctx.textBaseline = "middle";
+		for (const cl of clusters.values()) {
+			if (cl.count < 2 || cl.personnel < 1000) continue;
+			const p = project(cl.latSum / cl.count, cl.lngSum / cl.count);
+			if (p.x < 16 || p.x > width - 64 || p.y < 60 || p.y > height - 24)
+				continue;
+			const text =
+				cl.personnel >= 1_000_000
+					? `${(cl.personnel / 1_000_000).toFixed(1)}M`
+					: `${Math.round(cl.personnel / 1000)}K`;
+			const tw = ctx.measureText(text).width + 14;
+			const x = Math.round(p.x - tw * 0.5);
+			const y = Math.round(p.y - 24);
+			const color = (sideColors[cl.side] || "rgba(200,200,200,1)").replace(
+				rgbaRe,
+				"1)",
+			);
+			// HOI4 beveled brass-and-steel army-group strength plaque
+			ctx.fillStyle = "rgba(18, 20, 23, 0.92)";
+			ctx.fillRect(x, y, tw, 16);
+			ctx.strokeStyle = "rgba(200, 162, 83, 0.65)";
+			ctx.lineWidth = 1;
+			ctx.strokeRect(x + 0.5, y + 0.5, tw - 1, 15);
+			ctx.fillStyle = color;
+			ctx.fillRect(x + 1, y + 1, 3, 14);
+			ctx.fillStyle = "#f2ead8";
+			ctx.fillText(text, x + 7, y + 8.5);
+		}
+		ctx.restore();
 	},
 
 	formatSoldiers: (n) => Math.floor(Math.max(0, n)).toLocaleString(),
 
 	drawCasualtiesOnCanvas: function (ctx) {
 		if (gameState !== "SIMULATING" && gameState !== "WAR_OVER") return;
-
 		const boxWidth = 160;
 		const entryHeight = 25;
-
-		// Background for casualties panel
 		const drawSidePanel = (sIdx, x, y) => {
 			const entries = initialCombatants.filter((c) => c.sideIndex === sIdx);
 			if (sides[sIdx]) {
@@ -1899,7 +1837,6 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 					}
 				});
 			}
-
 			if (entries.length === 0) return 0;
 
 			const totalHeight = 30 + entries.length * entryHeight;
@@ -1937,7 +1874,6 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 
 				ctx.save();
 				if (isDefeated) ctx.globalAlpha = 0.45;
-
 				const meta = countryMetadata[c.id - 1];
 				const flag = meta?.tempFlag;
 				if (flag?.complete && flag.naturalWidth > 0) {
@@ -1945,15 +1881,12 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 					const fh = isPrimary ? 16 : 12;
 					ctx.drawImage(flag, x + 10, itemY - fh / 2 - 2, fw, fh);
 				}
-
 				ctx.fillStyle = sideColor;
 				ctx.font = `900 ${isPrimary ? "16px" : "11px"} monospace`;
 				ctx.textAlign = "left";
 				ctx.fillText(formatted, x + 45, itemY);
-
 				ctx.restore();
 			});
-
 			return totalHeight;
 		};
 

@@ -53,6 +53,17 @@ export function createSimulationControls(runtime) {
 					}
 				}
 
+				// 1-5 quick map-mode hotkeys (Political, Terrain, Supply, Casualties, Diplomacy)
+				if (
+					["1", "2", "3", "4", "5"].includes(e.key) &&
+					typeof runtime.setMapMode === "function" &&
+					!active?.closest("button, input, a, summary")
+				) {
+					e.preventDefault();
+					runtime.setMapMode(Number(e.key) - 1);
+					return;
+				}
+
 				// Z key: instantly zoom out to a global view of the entire world
 				if (e.key === "z" || e.key === "Z") {
 					e.preventDefault();

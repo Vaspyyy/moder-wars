@@ -55,7 +55,48 @@ export function renderWarOverview(rows, documentRef = document) {
 			values.append(value);
 		}
 		card.append(values, create("small", "", row.detail));
+		if (row.economy) {
+			card.append(renderEconomy(row.economy, create));
+		}
 		fragment.append(card);
 	}
 	target.replaceChildren(fragment);
+}
+
+function econTone(value, warn, danger) {
+	if (value < danger) return " is-danger";
+	if (value < warn) return " is-warn";
+	return "";
+}
+
+/** Doctrine badge + Industry / Fuel / War Support gauges for one War Overview card. */
+function renderEconomy(economy, create) {
+	const block = create("div", "war-desk-econ");
+	if (economy.doctrine) {
+		block.append(create("em", "war-desk-doctrine", economy.doctrine));
+	}
+	const gauges = [
+		["Industry", economy.industry, 60, 30],
+		["Fuel", economy.fuel, 35, 15],
+		["War support", economy.warSupport, 50, 25],
+	];
+	for (const [label, raw, warn, danger] of gauges) {
+		if (!Number.isFinite(raw)) continue;
+		const value = Math.max(0, Math.round(raw));
+		const gauge = create(
+			"div",
+			`war-desk-gauge${econTone(value, warn, danger)}`,
+		);
+		const track = create("i", "war-desk-gauge-track");
+		const fill = create("b", "war-desk-gauge-fill");
+		fill.style.width = `${Math.min(100, value)}%`;
+		track.append(fill);
+		gauge.append(
+			create("small", "", label),
+			track,
+			create("strong", "", `${value}%`),
+		);
+		block.append(gauge);
+	}
+	return block;
 }

@@ -4,6 +4,7 @@ import { gameText } from "./i18n.js";
 export function createConflictReset(runtime) {
 	function resetToSelection() {
 		runtime.invalidateWarLifecycleTimers();
+		runtime.resetWorldNews?.({ keepBorders: true });
 		runtime.countryLabelAnchors.clear();
 		runtime.stopWarAmbiance();
 		// Stop in‑game time progression but keep the last war date visible in the setup
@@ -125,6 +126,7 @@ export function createConflictReset(runtime) {
 		)
 			return;
 		runtime.invalidateWarLifecycleTimers();
+		runtime.resetWorldNews?.();
 		cancelAnimationFrame(runtime.animationFrameId);
 
 		// Scenario-specific reset: Reload the original preset if available

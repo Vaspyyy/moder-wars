@@ -18,6 +18,7 @@ AI_COMMANDER.md
 /node_modules/
 /dist/
 
-# Native rewrite build output
+# Native & Web WASM build output
 /native/target/
 /native/game/.godot/
+/web-sim/target/
