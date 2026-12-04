@@ -1,3 +1,6 @@
+import { findFlashpoint, resolveFlashpointSides } from "./bookmarks.js";
+import { buildWarEntry, countryPower, createChronicle } from "./chronicle.js";
+import { createChronicleView } from "./chronicle-view.js";
 import { createConflictPresentation } from "./conflict-presentation.js";
 import { showConfirm } from "./dialogs.js";
 import { el } from "./dom.js";
@@ -19,11 +22,19 @@ import {
 } from "./simulation-clock.js";
 import { PERF_COUNTER_DEFAULTS } from "./simulation-metrics.js";
 import { resizeSimulationGrid } from "./simulation-resize.js";
+import {
+	attachTimelapseTreaty,
+	createTimelapseRecorder,
+	dateFromDay,
+	dayNumber,
+} from "./timelapse.js";
+import { createTimelapseTheater } from "./timelapse-theater.js";
 
 // Shared live binding bridge. Systems receive commands/state without importing main.js.
 const applicationRuntime = createLiveContext(
 	{
 		resetWorldNews: () => resetWorldNews,
+		launchFlashpoint: () => launchFlashpoint,
 		perf: () => window.__perf,
 		simulationClient: () => simulationClient,
 		editSimulation: () => editSimulation,
@@ -1381,6 +1392,8 @@ const simulationClient = createSimulationClient(applicationRuntime, {
 			reportCapitalFallen(args[0]);
 		} else if (type === "presentPeaceSettlement") {
 			applyPeaceSettlement(args[0]);
+		} else if (type === "prepareWarEnd") {
+			finishWarRecording(args[0]);
 		} else if (type === "onPoliticalMapChanged") onPoliticalMapChanged();
 		else {
 			if (type === "presentTreatyStart" || type === "presentWarOver") {
@@ -1388,11 +1401,13 @@ const simulationClient = createSimulationClient(applicationRuntime, {
 				newsWarActive = false;
 				geopolitics.onWarEnd();
 				updateTensionGlobe();
+				recordWarInChronicle();
 			}
 			if (type === "presentCapitulation") reportCapitulation(args[0]);
 			conflictPresentation[type]?.(...args);
 		}
 	},
+	onFrame: (frame) => recordTimelapseFrame(frame),
 	onSnapshot: () => {
 		tickWorldNews();
 		influenceLayer?.requestRender(RENDER_LAYERS.DYNAMIC);
@@ -1514,6 +1529,7 @@ function sideOfCountry(id) {
 function onWorldNewsWarStarted() {
 	newsWarActive = true;
 	newspaper.clear();
+	if (timelapseTheater.isOpen) timelapseTheater.close();
 	// Fighting across a demilitarized zone ends it; report the broken treaties.
 	const released = releaseDemilitarizedZones(
 		dmzMask,
@@ -1525,6 +1541,7 @@ function onWorldNewsWarStarted() {
 	dmzTreaties = released.kept;
 	if (released.cleared) influenceLayer?.invalidate?.(RENDER_LAYERS.ALL);
 	geopolitics.onWarStart();
+	startWarRecording();
 	const active = sides.filter((s) => s?.length);
 	const headline =
 		active.length === 2
@@ -1554,6 +1571,12 @@ function tickWorldNews() {
 	if (gameState === "SIMULATING" && !newsWarActive) onWorldNewsWarStarted();
 	if (gameState !== "SIMULATING") return;
 	geopolitics.tick(_simTickCount);
+	if (currentWar) {
+		currentWar.peakTension = Math.max(
+			currentWar.peakTension,
+			geopolitics.tension,
+		);
+	}
 }
 
 function reportCapitalFallen(info) {
@@ -1576,6 +1599,9 @@ function reportPocketWipe(info) {
 	geopolitics.notify("pocketWipe", info);
 	const place = nearestCityName(info.lat, info.lng);
 	const men = Math.round((info.capturedMen || 0) / 1000) * 1000;
+	if (currentWar && men > (currentWar.biggestPocket?.men || 0)) {
+		currentWar.biggestPocket = { men, place };
+	}
 	const major = (info.capturedMen || 0) >= 25_000;
 	newspaper.publish({
 		kind: "encirclement",
@@ -1640,6 +1666,10 @@ function applyPeaceSettlement({ settlement, treatyType, winnerSide }) {
 		0;
 	const city = lead ? capitalCityName(lead) : null;
 	const lines = describeClauses(settlement.clauses, countryName);
+	if (currentWar) {
+		currentWar.clauses = lines;
+		currentWar.treatyName = city ? `Treaty of ${city}` : "";
+	}
 	const conference = lines.length >= 2;
 	newspaper.publish({
 		kind: "peace",
@@ -1657,15 +1687,309 @@ function applyPeaceSettlement({ settlement, treatyType, winnerSide }) {
 }
 
 /** Scenario reload or reset: clear headlines, tension and (on full reloads) DMZs. */
+/**
+ * Back to setup or a scenario reload. Between wars (`keepBorders`) world tension,
+ * DMZs, headlines and replays carry over; only an abandoned war is dropped. A full
+ * reload resets everything.
+ */
 function resetWorldNews({ keepBorders = false } = {}) {
 	newsWarActive = false;
-	newspaper.clear();
-	geopolitics.reset();
+	timelapseRecorder.cancel();
+	currentWar = null;
+	pendingTimelapse = null;
+	geopolitics.onWarEnd();
 	if (!keepBorders) {
+		newspaper.clear();
+		geopolitics.reset();
 		dmzMask = null;
 		dmzTreaties = [];
+		timelapses.clear();
+		if (timelapseTheater.isOpen) timelapseTheater.close();
 	}
+	updateReplayButton();
 	updateTensionGlobe();
+}
+
+// --- Timelapse replay, campaign chronicle and flashpoint bookmarks --------------
+const MONTH_NAMES = [
+	"January",
+	"February",
+	"March",
+	"April",
+	"May",
+	"June",
+	"July",
+	"August",
+	"September",
+	"October",
+	"November",
+	"December",
+];
+const MAX_TIMELAPSES = 3;
+const timelapseRecorder = createTimelapseRecorder();
+/** Finished war recordings kept in memory for replay, by chronicle entry id. */
+const timelapses = new Map();
+let pendingTimelapse = null;
+/** Bookkeeping for the war in progress (chronicle entry material). */
+let currentWar = null;
+let activeFlashpoint = null;
+const chronicle = createChronicle();
+const replayButton = document.getElementById("timelapse-btn");
+const chronicleButton = document.getElementById("chronicle-btn");
+
+function formatDayLabel(day) {
+	const d = dateFromDay(day);
+	return `${d.day} ${MONTH_NAMES[d.month - 1]} ${d.year}`;
+}
+
+const holderAtCell = (i) => {
+	const o = primaryOccupierMap ? primaryOccupierMap[i] : 0;
+	return o > 0 ? o : worldControlMap[i];
+};
+
+function sideStatsForTimelapse() {
+	const out = new Float32Array(sides.length * 2);
+	for (let s = 0; s < sides.length; s++) {
+		out[s * 2] = _cachedSideTerritoryCounts?.[s] || 0;
+		out[s * 2 + 1] = sideCasualties?.[s] || 0;
+	}
+	return out;
+}
+
+function warCombatantList() {
+	const bySide = new Map();
+	for (const c of initialCombatants || []) {
+		if (c?.id > 0 && c.sideIndex >= 0) bySide.set(c.id, c.sideIndex);
+	}
+	sides.forEach((list, s) => {
+		for (const c of list || []) if (c?.id > 0) bySide.set(c.id, s);
+	});
+	return [...bySide].map(([id, side]) => ({ id, side }));
+}
+
+function startWarRecording() {
+	const day = dayNumber(gameTimeDate);
+	currentWar = {
+		id: `war-${Date.now().toString(36)}`,
+		startedAt: Date.now(),
+		startDay: day,
+		startCells: sides.map((_s, i) => _cachedSideTerritoryCounts?.[i] || 0),
+		bookmark: activeFlashpoint,
+		biggestPocket: null,
+		peakTension: geopolitics.tension,
+		clauses: [],
+		treatyName: "",
+		outcome: "",
+		sideNames: sides.map((_s, i) => getSideDisplayName(i)),
+		sideColors: sides.map((_s, i) => sideColors[i] || "#999999"),
+		endDay: day,
+	};
+	activeFlashpoint = null;
+	if (!worldControlMap || !landMask) return;
+	timelapseRecorder.start({
+		ctrl: worldControlMap,
+		occ: primaryOccupierMap,
+		land: landMask,
+		gridWidth,
+		gridHeight,
+		sides: currentWar.sideNames.map((name, i) => ({
+			name,
+			color: currentWar.sideColors[i],
+		})),
+		day,
+		tick: _simTickCount,
+	});
+	updateReplayButton();
+}
+
+function recordTimelapseFrame(frame) {
+	if (!timelapseRecorder.active || gameState !== "SIMULATING") return;
+	timelapseRecorder.record(
+		frame,
+		holderAtCell,
+		dayNumber(gameTimeDate),
+		sideStatsForTimelapse(),
+	);
+}
+
+/**
+ * The war's last frame is in; the treaty is about to redraw the map.
+ * @param {{ treatyType?: number, winnerSide?: number }} [info]
+ */
+function finishWarRecording({ treatyType, winnerSide } = {}) {
+	if (!currentWar) return;
+	currentWar.endDay = dayNumber(gameTimeDate);
+	currentWar.casualties = sides.map((_s, i) => sideCasualties?.[i] || 0);
+	currentWar.combatants = warCombatantList();
+	currentWar.outcome =
+		treatyType === 2
+			? "White peace: pre-war borders restored"
+			: treatyType === 3
+				? "Negotiated peace along the front line"
+				: winnerSide >= 0
+					? `${getSideDisplayName(winnerSide)} victorious`
+					: "The war ends";
+	if (!timelapseRecorder.active) return;
+	pendingTimelapse = timelapseRecorder.finish({
+		tick: _simTickCount,
+		holderAt: holderAtCell,
+		combatants: currentWar.combatants,
+		title: currentWar.sideNames.join(" vs "),
+	});
+}
+
+/** After the treaty: keep the replay and write the war into the chronicle. */
+function recordWarInChronicle() {
+	const war = currentWar;
+	currentWar = null;
+	if (!war) return;
+	setThemeTrack(null);
+	if (pendingTimelapse && worldControlMap) {
+		attachTimelapseTreaty(pendingTimelapse, worldControlMap);
+		timelapses.set(war.id, pendingTimelapse);
+		while (timelapses.size > MAX_TIMELAPSES) {
+			timelapses.delete(timelapses.keys().next().value);
+		}
+	}
+	pendingTimelapse = null;
+	const sideOf = new Int8Array(65536).fill(-1);
+	for (const c of war.combatants || []) sideOf[c.id] = c.side;
+	const endCells = new Array(war.sideNames.length).fill(0);
+	for (let i = 0; i < worldControlMap.length; i++) {
+		if (!landMask[i]) continue;
+		const s = sideOf[worldControlMap[i]];
+		if (s >= 0 && s < endCells.length) endCells[s]++;
+	}
+	const startCells = war.startCells.map((cells, s) => cells || endCells[s]);
+	const headlines = newspaper.history
+		.filter((h) => h.major && h.at >= war.startedAt)
+		.reverse()
+		.map((h) => h.headline);
+	const entry = buildWarEntry({
+		id: war.id,
+		scenarioId: currentScenarioContext?.id || "",
+		scenarioName: currentScenarioContext?.name || "",
+		title: war.treatyName
+			? `${war.sideNames.join(" vs ")} · ${war.treatyName}`
+			: war.sideNames.join(" vs "),
+		startDay: war.startDay,
+		endDay: war.endDay,
+		sides: war.sideNames.map((name, s) => ({
+			name,
+			color: war.sideColors[s],
+			countries: (war.combatants || [])
+				.filter((c) => c.side === s)
+				.map((c) => countryName(c.id)),
+			casualties: war.casualties?.[s] || 0,
+			startCells: startCells[s],
+			endCells: endCells[s],
+		})),
+		outcome: war.outcome,
+		clauses: war.clauses,
+		headlines,
+		biggestPocket: war.biggestPocket,
+		peakTension: war.peakTension,
+		reactions: geopolitics.stats(),
+		power: countryPower(worldControlMap, landMask, countryMetadata, 10),
+		bookmark: war.bookmark || "",
+	});
+	chronicle.add(entry);
+	updateReplayButton();
+}
+
+function latestTimelapseId() {
+	let id = null;
+	for (const key of timelapses.keys()) id = key;
+	return id;
+}
+
+function updateReplayButton() {
+	if (!replayButton) return;
+	const show = timelapses.size > 0 && gameState !== "SIMULATING";
+	replayButton.style.display = show ? "inline-flex" : "none";
+}
+
+const timelapseTheater = createTimelapseTheater(document, {
+	setView: (view) => influenceLayer?.setReplayView?.(view),
+	applyPairs: (pairs) => influenceLayer?.applyReplayPairs?.(pairs),
+	renderNow: () => influenceLayer?.render?.(),
+	formatDay: formatDayLabel,
+	sideColor: (s) => {
+		const rec = timelapses.get(openTimelapseId);
+		return rec?.sides?.[s]?.color || sideColors[s] || "#cccccc";
+	},
+	captureCanvases: () => influenceLayer?.getCaptureCanvases?.() || [],
+	onOpen: () => document.body.classList.add("timelapse-active"),
+	onClose: () => {
+		document.body.classList.remove("timelapse-active");
+		openTimelapseId = null;
+		influenceLayer?.requestRender?.(RENDER_LAYERS.ALL);
+	},
+});
+let openTimelapseId = null;
+
+function openTimelapse(id = latestTimelapseId()) {
+	const rec = id ? timelapses.get(id) : null;
+	if (!rec || gameState === "SIMULATING") return;
+	openTimelapseId = id;
+	const entry = chronicle.entries.find((e) => e.id === id);
+	timelapseTheater.open(rec, entry?.title || rec.title);
+}
+
+const chronicleView = createChronicleView(document, {
+	getEntries: () => chronicle.forScenario(currentScenarioContext?.id || ""),
+	formatDay: formatDayLabel,
+	hasTimelapse: (id) => timelapses.has(id) && gameState !== "SIMULATING",
+	watchTimelapse: (id) => openTimelapse(id),
+	clear: () => chronicle.clear(currentScenarioContext?.id || ""),
+});
+replayButton?.addEventListener("click", () => openTimelapse());
+chronicleButton?.addEventListener("click", () => {
+	document.getElementById("hud-menu")?.removeAttribute("open");
+	chronicleView.show();
+});
+
+/** Load Modern World 2026 and line up a curated flashpoint, ready to start. */
+async function launchFlashpoint(id) {
+	const flashpoint = findFlashpoint(id);
+	if (!flashpoint) return;
+	await createScenarioHandler("modern", {
+		...scenarioMenuDependencies,
+		focusScenario: undefined,
+	})();
+	const { sides: lineup, missing } = resolveFlashpointSides(
+		flashpoint,
+		countryMetadata,
+	);
+	if (missing.length)
+		console.warn(`${flashpoint.title}: not on this map:`, missing);
+	if (lineup.filter((s) => s.length).length < 2) return;
+	sides = lineup
+		.filter((s) => s.length)
+		.map((list) =>
+			list.map((meta) => ({
+				id: meta.id,
+				name: meta.name,
+				color: meta.color,
+				role: "OFFENSE",
+				strategy: "BALANCED",
+				buffState: "none",
+			})),
+		);
+	activeSideIndex = 0;
+	if (timeYearInput && timeMonthInput && timeDayInput) {
+		timeYearInput.value = String(flashpoint.date.year);
+		timeMonthInput.value = String(flashpoint.date.month);
+		timeDayInput.value = String(flashpoint.date.day);
+		for (const input of [timeYearInput, timeMonthInput, timeDayInput]) {
+			input.dispatchEvent(new Event("change", { bubbles: true }));
+		}
+	}
+	activeFlashpoint = flashpoint.id;
+	setThemeTrack(flashpoint.theme);
+	updateSidesUI();
+	map?.fitBounds?.(flashpoint.bounds);
+	statusText.innerText = `${flashpoint.title}: press Start War`;
 }
 
 import { createSimulationWorld } from "./simulation-world.js";
@@ -1942,6 +2266,7 @@ import {
 	primeAudio,
 	setCustomTrack,
 	setSecretSounds,
+	setThemeTrack,
 	stopBackgroundMusic,
 	stopWarAmbiance,
 	useSecretSounds,
@@ -6993,6 +7318,7 @@ menu_controls.bindEnterScenarioBtnClick();
 // Wire Scroller Cards
 menu_controls.bindScrollerChoiceModernClick();
 menu_controls.bindScrollerChoiceUkraine2023Click();
+menu_controls.bindFlashpointCards();
 
 const scenarioMenuDependencies = {
 	primeAudio,
@@ -7001,7 +7327,11 @@ const scenarioMenuDependencies = {
 	loadingOverlay,
 	mainMenu,
 	initAudio,
-	loadPreset: performPresetLoad,
+	// A new scenario starts a new campaign: no DMZs, replays or tension from the last map.
+	loadPreset: (...args) => {
+		resetWorldNews();
+		return performPresetLoad(...args);
+	},
 	setContext: (context) => {
 		currentScenarioContext = context;
 	},

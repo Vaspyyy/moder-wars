@@ -696,6 +696,15 @@ export function createMenuControls(runtime) {
 			);
 	}
 
+	/** Flashpoint bookmark cards: load Modern World 2026 with a ready line-up. */
+	function bindFlashpointCards() {
+		for (const card of document.querySelectorAll("[data-flashpoint]")) {
+			const id = /** @type {HTMLElement} */ (card).dataset.flashpoint;
+			/** @type {HTMLElement} */ (card).onclick = () =>
+				selectScenario(card.id, () => runtime.launchFlashpoint(id));
+		}
+	}
+
 	function bindChoiceModernDayClick() {
 		runtime.choiceModernDay.onclick = runtime.createScenarioHandler(
 			"modern",
@@ -915,6 +924,7 @@ export function createMenuControls(runtime) {
 		bindEnterScenarioBtnClick,
 		bindScrollerChoiceModernClick,
 		bindScrollerChoiceUkraine2023Click,
+		bindFlashpointCards,
 		bindChoiceModernDayClick,
 		bindCancelConquestChoiceClick,
 		bindCloseReleaseModalBtnClick,

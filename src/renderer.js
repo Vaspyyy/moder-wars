@@ -789,15 +789,45 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 		this._glRenderer.uploadUnits(f32.subarray(0, needed));
 	},
 
+	/**
+	 * Timelapse replay: draw `view` ({ ctrl, holder, land, dom, sideMap }) instead of the
+	 * live maps until called with null. Units and battle markers are hidden meanwhile.
+	 */
+	setReplayView: function (view) {
+		this._replayView = view || null;
+		this._replayFullUpload = Boolean(view);
+		this._gridDirty = true;
+		this._labelsDirty = true;
+		this.requestRender(RENDER_LAYERS.ALL);
+	},
+
+	/** Incremental replay update: `[cell, owner, ...]` pairs already applied to the view. */
+	applyReplayPairs: function (pairs) {
+		const view = this._replayView;
+		if (!view || !pairs?.length) return;
+		if (this._replayFullUpload || !this._glRenderer) {
+			this._replayFullUpload = true;
+			return;
+		}
+		this._glRenderer.applyDirtyCells(pairs, view.ctrl, view.sideMap, false);
+	},
+
+	/** Canvases that make up a frame, bottom first (for compositing a recording). */
+	getCaptureCanvases: function () {
+		return [this._glRenderer?.canvas, this._container].filter(Boolean);
+	},
+
 	render: function () {
 		if (this._disposed || !this._map) return;
 		const _r0 = window.__perf?.active ? performance.now() : 0;
 
+		const replay = this._replayView || null;
 		const isWar =
+			Boolean(replay) ||
 			gameState === "SIMULATING" ||
 			gameState === "WAR_OVER" ||
 			(godModeActive && preGodModeState === "SIMULATING");
-		const usingWasmBuffers = Boolean(this._wasmUnits && isWar);
+		const usingWasmBuffers = Boolean(this._wasmUnits && isWar && !replay);
 
 		this._syncSideLookup();
 
@@ -832,7 +862,25 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 			this._syncFlagsToAtlas(isWar);
 
 			// Full grid upload on load / reset / mode switch; sub-rect upload for editor paint
-			if (
+			if (replay) {
+				if (this._replayFullUpload) {
+					this._replayFullUpload = false;
+					this._gridDirty = true;
+					this._dirtyCells.clear();
+					this._glRenderer.uploadFullGrid(
+						gridWidth,
+						gridHeight,
+						replay.ctrl,
+						replay.holder,
+						replay.land,
+						replay.dom,
+						terrainMask,
+						true,
+						replay.sideMap,
+						null,
+					);
+				}
+			} else if (
 				this._gridDirty ||
 				this._forceRender ||
 				this._gridSourceRef !== worldControlMap ||
@@ -853,7 +901,7 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 					terrainMask,
 					isWar,
 					this._countrySideMap,
-					dmzMask,
+					dmzMask?.length === gridWidth * gridHeight ? dmzMask : null,
 				);
 			} else if (this._dirtyCells.size > 0) {
 				this._glRenderer.refreshCells(
@@ -865,7 +913,7 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 					terrainMask,
 					isWar,
 					this._countrySideMap,
-					dmzMask,
+					dmzMask?.length === gridWidth * gridHeight ? dmzMask : null,
 				);
 				this._dirtyCells.clear();
 			}
@@ -878,7 +926,7 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 			}
 
 			// Upload non-WASM units when paused / editor
-			if (!usingWasmBuffers) {
+			if (!usingWasmBuffers && !replay) {
 				this._syncEditorUnitsToGpu();
 			}
 
@@ -887,7 +935,7 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 			const cityList =
 				isWar && activeTheaterCities?.length ? activeTheaterCities : cities;
 			let battlesBuf = usingWasmBuffers ? this._wasmBattles : null;
-			if (!battlesBuf && activeBattles?.length) {
+			if (!battlesBuf && activeBattles?.length && !replay) {
 				battlesBuf = new Float32Array(activeBattles.length * 4);
 				for (let i = 0; i < activeBattles.length; i++) {
 					const b = activeBattles[i];
@@ -898,7 +946,7 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 				}
 			}
 			let explosionsBuf = usingWasmBuffers ? this._wasmExplosions : null;
-			if (!explosionsBuf && explosions?.length) {
+			if (!explosionsBuf && explosions?.length && !replay) {
 				explosionsBuf = new Float32Array(explosions.length * 4);
 				for (let i = 0; i < explosions.length; i++) {
 					const e = explosions[i];
@@ -941,7 +989,7 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 					mountainsEnabled,
 					disableGradient: disableCountryGradient,
 					borderFadeEnabled,
-					showUnits: showUnitsVisually,
+					showUnits: showUnitsVisually && !replay,
 					editingCountryId: editingCountryId || -1,
 					hoverCountryId: this._hoverCountryId,
 					gridRes: CONFIG.GRID_RES,

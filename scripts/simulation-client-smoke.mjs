@@ -3,6 +3,11 @@ import { readFileSync } from "node:fs";
 import "./register-types.mjs";
 
 const { createSimulationClient } = await import("../src/simulation-client.js");
+const {
+	attachTimelapseTreaty,
+	createTimelapseCursor,
+	createTimelapseRecorder,
+} = await import("../src/timelapse.js");
 const { WasmSimulationEngine, collectFrameTransferables } = await import(
 	"../src/wasm-sim-adapter.ts"
 );
@@ -174,10 +179,45 @@ function createMockWorker() {
 const snapshots = [];
 const events = [];
 let mustered = 0;
+// Timelapse recording wired exactly like main.js: every frame, finished before the treaty.
+const recorder = createTimelapseRecorder({ intervalTicks: 1 });
+const holderAt = (i) =>
+	primaryOccupierMap[i] > 0 ? primaryOccupierMap[i] : worldControlMap[i];
+let recording = null;
+let framesRecorded = 0;
 const client = createSimulationClient(runtime, {
 	workerFactory: createMockWorker,
 	onSnapshot: (info) => snapshots.push(info),
-	onEvent: (type, ...args) => events.push([type, ...args]),
+	onFrame: (frame) => {
+		if (!recorder.active) {
+			recorder.start({
+				ctrl: worldControlMap,
+				occ: primaryOccupierMap,
+				land: landMask,
+				gridWidth,
+				gridHeight,
+				sides: [{ name: "Alpha" }, { name: "Beta" }],
+				day: 0,
+				tick: frame.tick - 1,
+			});
+		}
+		framesRecorded++;
+		recorder.record(frame, holderAt, frame.tick, [0, 0, 0, 0]);
+	},
+	onEvent: (type, ...args) => {
+		events.push([type, ...args]);
+		if (type === "prepareWarEnd") {
+			recording = recorder.finish({
+				tick: runtime._simTickCount + 1,
+				holderAt,
+				combatants: [
+					{ id: 1, side: 0 },
+					{ id: 2, side: 1 },
+					{ id: 3, side: 0 },
+				],
+			});
+		}
+	},
 });
 
 await client.start();
@@ -246,6 +286,22 @@ assert.ok(
 );
 assert.equal(settlement.dmz[10 * gridWidth + 27], 1);
 assert.equal(settlement.dmz[10 * gridWidth + 22], 0);
+
+// The war was recorded frame by frame and replays to the exact post-treaty map.
+assert.ok(
+	framesRecorded >= 3,
+	`frames reached the recorder (${framesRecorded})`,
+);
+assert.ok(recording, "the recording finished before the treaty redrew the map");
+attachTimelapseTreaty(recording, worldControlMap);
+const replay = createTimelapseCursor(recording);
+replay.seek(replay.length);
+assert.deepEqual(
+	replay.view.ctrl,
+	worldControlMap,
+	"replay ends on the treaty map",
+);
+assert.ok(recording.bytes > 0 && recording.bytes < 64 * 1024);
 
 client.stop();
 assert.equal(client.active, false);

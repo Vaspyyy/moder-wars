@@ -97,6 +97,19 @@ geo.notify("peaceSigned");
 geo.onWarEnd();
 assert.ok(geo.tension < before - 30, "peace calms the world");
 
+// A coalition war of many nations opens at crisis-level tension.
+{
+	const bloc = createGeopolitics({
+		...runtime,
+		sides: [
+			Array.from({ length: 16 }, (_, i) => ({ id: 100 + i, initialCells: 10 })),
+			Array.from({ length: 5 }, (_, i) => ({ id: 200 + i, initialCells: 10 })),
+		],
+	});
+	bloc.onWarStart();
+	assert.ok(bloc.tension >= 50, `bloc war starts in crisis (${bloc.tension})`);
+}
+
 console.log(
 	"Geopolitics: world tension, lend-lease, defensive pacts and neighbour interventions passed",
 );

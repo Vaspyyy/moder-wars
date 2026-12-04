@@ -344,13 +344,22 @@ export async function initAudio() {
 	}
 }
 
+let themeTrackUrl = null;
+/** A flashpoint bookmark's theme opens its war; null = a random war track. */
+export function setThemeTrack(url) {
+	themeTrackUrl = url || null;
+}
+
 export function setAudioMood(mood) {
 	const next = mood === "WAR" ? "WAR" : "PEACE";
 	if (currentAudioMood === next) return;
 	currentAudioMood = next;
 	soundEngine.setMood(next);
-	if (!customTrackUrl && getActivePlaylist().length > 0) {
-		playBackgroundTrack(null, 2.2);
+	const playlist = getActivePlaylist();
+	if (!customTrackUrl && playlist.length > 0) {
+		const themed =
+			next === "WAR" && themeTrackUrl ? playlist.indexOf(themeTrackUrl) : -1;
+		playBackgroundTrack(themed >= 0 ? themed : null, 2.2);
 	}
 }
 

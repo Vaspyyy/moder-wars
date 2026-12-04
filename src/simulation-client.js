@@ -233,6 +233,8 @@ export function createSimulationClient(
 		onSnapshot = /** @type {(info?: { fullOwner?: boolean }) => void} */ (
 			() => {}
 		),
+		/** Every applied binary frame, after the mirrors are updated (timelapse recording). */
+		onFrame = /** @type {(frame: any) => void} */ (() => {}),
 	} = {},
 ) {
 	let worker = null;
@@ -672,6 +674,8 @@ export function createSimulationClient(
 			} else if (type === EVENT_WAR_OVER) {
 				const treatyType = a;
 				const winnerSide = b;
+				// Last look at the war map before the treaty rewrites it.
+				onEvent("prepareWarEnd", { treatyType, winnerSide });
 				const settlement = commitTreatyBorders(treatyType, winnerSide);
 				if (settlement) {
 					onEvent("presentPeaceSettlement", {
@@ -735,6 +739,7 @@ export function createSimulationClient(
 			}
 
 			applyStatsFromArrays(frame.sideStats, frame.countryStats);
+			onFrame(frame);
 
 			// Update perf history if active
 			if (runtime.perf?.active && frame.ticksStepped > 0) {

@@ -35,6 +35,9 @@ The scenario menu exposes two scenarios:
 - **World tension** (the brass globe beside the date) rises with conquests, fallen capitals and big encirclements. Past 40% a neutral great power sends lend-lease to the losing side, past 55% the aggressor's neighbours sign defensive pacts, and past 72% one of them may declare war and join in. **Settings → Gameplay → Disable World Reactions** turns the reactions off.
 - **Front-page news:** fallen capitals, capitulations, interventions and peace treaties appear as painted front pages; smaller events arrive as telegraph wires. **Pause on Major Headlines** pauses the war on each front page.
 - **Peace conferences** end wars with annexations of small nations, puppet states, capped border cessions, recovered lands, liberated buffer states and demilitarized zones (pale hatching on the map) instead of one winner taking everything. A DMZ ends when its parties fight again.
+- **Replay war:** every war is recorded. After it ends, **Replay war** (top bar) plays it back on the map with speed controls, a scrubber, a ticking calendar, territory and casualty graphs, and **Export video** (WebM).
+- **Campaign Chronicle** (*Command → Chronicle*) keeps every finished war of the scenario with its treaty, losses, headlines and biggest encirclement, plus a chart of the great powers' share of the world's land.
+- **Flashpoints:** four ready-made wars in the scenario picker (Eastern Front 2026, Indo-Pacific 2026, Korean Peninsula 2026, Bloc War 2026). Pick one, then press **Start War**.
 - **EDITOR** redraws borders, creates countries, manages cities, and saves or loads scenarios.
 - **SETTINGS** groups preferences into Gameplay, Display, Audio, Interface, and Advanced. Benchmark and performance tuning live under Advanced.
 - Country cards keep identity and manpower visible, with buffs, allies, role, and doctrine under **Configure**.
@@ -81,6 +84,7 @@ Speeds are target multipliers: large wars may reach the CPU's simulation limit b
 - **Transport:** the worker sends binary frames (dirty ownership pairs, packed units, side and country stats, events); `src/simulation-client.js` applies them to the main-thread mirrors. A neutral country joining mid-war (`joinWar`) and lend-lease aid are worker commands.
 - **Rendering:** `src/webgl-map-renderer.ts` draws the map, borders, occupation hatching, demilitarized zones, units and battle markers in WebGL2, with Canvas overlays for labels and flags.
 - **Geopolitics and news:** `src/geopolitics.js` (world tension, lend-lease, pacts, interventions), `src/newspaper.js` (front pages and telegraph wires) and `src/peace-conference.js` (war settlements) are DOM-free modules wired up in `src/main.js`.
+- **Replay and chronicle:** `src/timelapse.js` records each war as compact ownership deltas and `src/timelapse-theater.js` plays it back through the map renderer; `src/chronicle.js` stores finished wars in `localStorage` and `src/chronicle-view.js` shows them; `src/bookmarks.js` holds the flashpoints.
 - **Data:** compiled scenarios use MWSC v3; the v2 decoder and JSON import/export remain supported. Raw reference geography is loaded only when an editing tool needs it.
 
 ## Offline Verification
@@ -93,4 +97,4 @@ Run `npm run check` for TypeScript, Biome, the Node smoke suite, a production bu
 node scripts/bench-wasm-sim.mjs
 ```
 
-Runs the WASM simulation headless on the compiled Modern World 2026 geography (large two-country war and an FFA) and prints the time per tick. Keep the machine otherwise idle for timing runs.
+Runs the WASM simulation headless on the compiled Modern World 2026 geography (large two-country war and an FFA) and prints the time per tick. `--timelapse` also records ten simulated minutes of the large war and prints the timelapse memory. Keep the machine otherwise idle for timing runs.

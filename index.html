@@ -261,6 +261,59 @@
 </button>
 </div>
 </div>
+<div class="scroller-section scroller-section--flashpoints">
+<h3 class="scroller-section-title">Flashpoints</h3>
+<div class="scroller-grid">
+<button class="scroller-card scroller-card--flashpoint" id="flashpoint-eastern-front-2026" data-flashpoint="eastern-front-2026" type="button" aria-pressed="false">
+<div class="pdx-scenario-art">
+<img src="assets/ui/bookmarks/eastern-front-2026.webp" alt="" width="800" height="450" decoding="async" loading="lazy">
+<span class="pdx-scenario-era">NOVEMBER 2026</span>
+</div>
+<span class="scroller-card-selection"><span aria-hidden="true">✓</span><span data-i18n="UI_SCENARIO_SELECTED">Selected</span></span>
+<div class="pdx-scenario-body">
+<div class="scroller-card-name">EASTERN FRONT 2026</div>
+<div class="scroller-card-desc">Russia and Belarus strike west with the first snows. Ukraine, Poland and the Baltic states hold the line.</div>
+<div class="scroller-card-credits">Flashpoint · Modern World 2026 map</div>
+</div>
+</button>
+<button class="scroller-card scroller-card--flashpoint" id="flashpoint-indo-pacific-2026" data-flashpoint="indo-pacific-2026" type="button" aria-pressed="false">
+<div class="pdx-scenario-art">
+<img src="assets/ui/bookmarks/indo-pacific-2026.webp" alt="" width="800" height="450" decoding="async" loading="lazy">
+<span class="pdx-scenario-era">APRIL 2026</span>
+</div>
+<span class="scroller-card-selection"><span aria-hidden="true">✓</span><span data-i18n="UI_SCENARIO_SELECTED">Selected</span></span>
+<div class="pdx-scenario-body">
+<div class="scroller-card-name">INDO-PACIFIC 2026</div>
+<div class="scroller-card-desc">China moves on Taiwan. Japan and the Philippines answer; the rest of Asia watches the tension globe.</div>
+<div class="scroller-card-credits">Flashpoint · Modern World 2026 map</div>
+</div>
+</button>
+<button class="scroller-card scroller-card--flashpoint" id="flashpoint-korean-peninsula-2026" data-flashpoint="korean-peninsula-2026" type="button" aria-pressed="false">
+<div class="pdx-scenario-art">
+<img src="assets/ui/bookmarks/korean-peninsula-2026.webp" alt="" width="800" height="450" decoding="async" loading="lazy">
+<span class="pdx-scenario-era">JUNE 2026</span>
+</div>
+<span class="scroller-card-selection"><span aria-hidden="true">✓</span><span data-i18n="UI_SCENARIO_SELECTED">Selected</span></span>
+<div class="pdx-scenario-body">
+<div class="scroller-card-name">KOREAN PENINSULA 2026</div>
+<div class="scroller-card-desc">Seventy-six years to the day, the guns open fire across the 38th parallel. China and Japan decide whether to join.</div>
+<div class="scroller-card-credits">Flashpoint · Modern World 2026 map</div>
+</div>
+</button>
+<button class="scroller-card scroller-card--flashpoint" id="flashpoint-bloc-war-2026" data-flashpoint="bloc-war-2026" type="button" aria-pressed="false">
+<div class="pdx-scenario-art">
+<img src="assets/ui/bookmarks/bloc-war-2026.webp" alt="" width="800" height="450" decoding="async" loading="lazy">
+<span class="pdx-scenario-era">OCTOBER 2026</span>
+</div>
+<span class="scroller-card-selection"><span aria-hidden="true">✓</span><span data-i18n="UI_SCENARIO_SELECTED">Selected</span></span>
+<div class="pdx-scenario-body">
+<div class="scroller-card-name">BLOC WAR 2026</div>
+<div class="scroller-card-desc">The Cold War turns hot: NATO against Russia, China, North Korea and Iran across two continents.</div>
+<div class="scroller-card-credits">Flashpoint · Modern World 2026 map</div>
+</div>
+</button>
+</div>
+</div>
 </div>
 <div class="pdx-attribution-block">
 <p class="scroller-card-desc"><span data-i18n="UI_MODERN_2026_SOURCE">Modern 2026 geographic data:</span> <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a> · <a href="https://docs.overturemaps.org/guides/divisions/" target="_blank" rel="noopener noreferrer">Overture Maps</a></p>
@@ -436,6 +489,7 @@
 <span class="tension-globe-dial" aria-hidden="true"><img src="assets/ui/tension-globe.webp" alt="" width="23" height="32" decoding="async"></span>
 <span class="tension-globe-copy"><b id="tension-globe-value">0%</b><small id="tension-globe-level">Calm</small></span>
 </div>
+<button class="mini-btn hud-action timelapse-btn" id="timelapse-btn" type="button" title="Watch a timelapse of the last war" style="display:none"><svg aria-hidden="true" viewBox="0 0 16 16" width="12" height="12"><path d="M4 2.5 L13.5 8 L4 13.5 Z" fill="currentColor"/></svg><span>Replay war</span></button>
 </div>
 <div class="status-right">
 <button class="mini-btn hud-action hud-action--compact hud-action--neutral-alt hud-minimize-action" id="minimize-status-btn" title="Minimize command bar">−</button>
@@ -466,7 +520,7 @@
 
 </div>
 
-<details class="hud-menu" id="hud-menu"><summary>COMMAND</summary><div class="hud-menu-content"><strong class="hud-menu-heading">Operations</strong><button class="start-btn hud-action hud-action--warning hud-action--wide hud-start-hidden" id="quick-restart-btn" title="QUICK RESTART: Instantly reset borders and war state to scenario start (no loading screen)">QUICK RESTART</button><button class="mini-btn hud-action hud-action--danger hud-reload-action hud-start-hidden" id="restart-scenario-btn" title="FULL RELOAD: Reload the entire scenario from disk (shows loading screen)">Reload scenario</button><button class="mini-btn hud-action hud-start-hidden" id="reset-btn" title="Reset Simulation">RESET</button><strong class="hud-menu-heading">Command Tools</strong><button class="mini-btn hud-action hud-action--god hud-start-hidden" id="god-mode-btn">God mode</button><button class="mini-btn hud-action hud-action--danger hud-start-hidden" id="god-bomb-btn">GOD BOMB: OFF</button><button class="mini-btn hud-action hud-action--success hud-start-hidden" data-i18n="DIPLOMACY" id="force-peace-btn">DIPLOMACY</button><strong class="hud-menu-heading">System</strong><button class="mini-btn hud-action hud-action--icon" id="ingame-settings-btn" title="Open Settings">Settings</button><button class="mini-btn hud-action hud-action--icon" id="mute-btn" title="Toggle Mute">Sound: on</button><button class="mini-btn hud-action hud-action--neutral-alt" id="leaderboard-btn" title="Open Global Leaderboard">Leaderboard</button><button class="mini-btn hud-action hud-action--neutral" id="main-menu-btn" title="Return to Main Menu">Main menu</button><button class="mini-btn hud-action" id="help-btn" type="button">How to play</button><button class="mini-btn hud-action" id="fullscreen-btn" type="button">Fullscreen</button></div></details></div>
+<details class="hud-menu" id="hud-menu"><summary>COMMAND</summary><div class="hud-menu-content"><strong class="hud-menu-heading">Operations</strong><button class="start-btn hud-action hud-action--warning hud-action--wide hud-start-hidden" id="quick-restart-btn" title="QUICK RESTART: Instantly reset borders and war state to scenario start (no loading screen)">QUICK RESTART</button><button class="mini-btn hud-action hud-action--danger hud-reload-action hud-start-hidden" id="restart-scenario-btn" title="FULL RELOAD: Reload the entire scenario from disk (shows loading screen)">Reload scenario</button><button class="mini-btn hud-action hud-start-hidden" id="reset-btn" title="Reset Simulation">RESET</button><strong class="hud-menu-heading">Command Tools</strong><button class="mini-btn hud-action hud-action--god hud-start-hidden" id="god-mode-btn">God mode</button><button class="mini-btn hud-action hud-action--danger hud-start-hidden" id="god-bomb-btn">GOD BOMB: OFF</button><button class="mini-btn hud-action hud-action--success hud-start-hidden" data-i18n="DIPLOMACY" id="force-peace-btn">DIPLOMACY</button><strong class="hud-menu-heading">System</strong><button class="mini-btn hud-action" id="chronicle-btn" type="button" title="Every war of this campaign, with timelapse replays">Chronicle</button><button class="mini-btn hud-action hud-action--icon" id="ingame-settings-btn" title="Open Settings">Settings</button><button class="mini-btn hud-action hud-action--icon" id="mute-btn" title="Toggle Mute">Sound: on</button><button class="mini-btn hud-action hud-action--neutral-alt" id="leaderboard-btn" title="Open Global Leaderboard">Leaderboard</button><button class="mini-btn hud-action hud-action--neutral" id="main-menu-btn" title="Return to Main Menu">Main menu</button><button class="mini-btn hud-action" id="help-btn" type="button">How to play</button><button class="mini-btn hud-action" id="fullscreen-btn" type="button">Fullscreen</button></div></details></div>
 </div>
 
         <section

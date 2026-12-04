@@ -48,7 +48,7 @@ export default defineConfig({
 						/^assets\/[^/]+\.woff2$/.test(path) ||
 						// Front-page news paintings, loaded by URL from src/newspaper.js.
 						/^assets\/ui\/news\/[^/]+\.webp$/.test(path) ||
-						/^assets\/(?:coast-110m\.bin-|rivers-50m\.bin-|title-map-|2022-|title-bg-|loading-bg-|scenario-|crest-emblem-|tension-globe-|brass-frame-corner-|panel-metal-tile-|parchment-dark-tile-)/.test(
+						/^assets\/(?:coast-110m\.bin-|rivers-50m\.bin-|title-map-|2022-|title-bg-|loading-bg-|scenario-|crest-emblem-|tension-globe-|eastern-front-2026-|indo-pacific-2026-|korean-peninsula-2026-|bloc-war-2026-|brass-frame-corner-|panel-metal-tile-|parchment-dark-tile-)/.test(
 							path,
 						),
 				);

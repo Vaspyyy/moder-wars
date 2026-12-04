@@ -8,6 +8,7 @@ import "./register-types.mjs";
 import { decodeScenarioBinary } from "../src/scenario-codec.js";
 
 const { WasmSimulationEngine } = await import("../src/wasm-sim-adapter.ts");
+const { createTimelapseRecorder } = await import("../src/timelapse.js");
 
 const wasmBytes = readFileSync(
 	new URL("../assets/wasm/mw_web_sim.wasm", import.meta.url),
@@ -21,7 +22,14 @@ const rawBytes = gunzipSync(
 	),
 );
 
-async function benchCase(name, sidePatterns, gridWidth, gridHeight, unitCount) {
+async function benchCase(
+	name,
+	sidePatterns,
+	gridWidth,
+	gridHeight,
+	unitCount,
+	timelapseTicks = 0,
+) {
 	const gridRes = 360 / gridWidth;
 	const decoded = decodeScenarioBinary(rawBytes, {
 		targetWidth: gridWidth,
@@ -189,6 +197,39 @@ async function benchCase(name, sidePatterns, gridWidth, gridHeight, unitCount) {
 	console.log(
 		`${name.padEnd(26)} c=${countries.length} u=${String(units.length).padStart(4)}  init=${initMs.toFixed(1)}ms  simMean=${mean.toFixed(3)}ms  p50=${p50.toFixed(3)}ms  p95=${p95.toFixed(3)}ms  max=${max.toFixed(3)}ms  extract=${extMean.toFixed(3)}ms  captured=${totalDirty}  over=${eng.warOver}`,
 	);
+	if (timelapseTicks > 0) {
+		// Record a long stretch of the war as the timelapse recorder would in the game.
+		const occ = new Uint16Array(len);
+		const holderAt = (i) => (occ[i] > 0 ? occ[i] : sovereign[i]);
+		const recorder = createTimelapseRecorder();
+		recorder.start({
+			ctrl: sovereign,
+			occ,
+			land: landMask,
+			gridWidth,
+			gridHeight,
+			sides: sidePatterns.map((p) => ({ name: p.join("+") })),
+			day: 0,
+			tick: 150,
+		});
+		let flips = 0;
+		const t0 = performance.now();
+		let recordMs = 0;
+		for (let t = 0; t < timelapseTicks && !eng.warOver; t++) {
+			eng.step(1);
+			const frame = eng.extractFrame();
+			const d = frame.dirtyPairs;
+			for (let p = 0; p + 1 < d.length; p += 2) occ[d[p]] = d[p + 1];
+			flips += d.length / 2;
+			const r0 = performance.now();
+			recorder.record(frame, holderAt, Math.floor(frame.tick / 30), [0, 0]);
+			recordMs += performance.now() - r0;
+		}
+		const rec = recorder.finish({ tick: timelapseTicks + 151, holderAt });
+		console.log(
+			`${"  timelapse".padEnd(26)} ticks=${timelapseTicks} flips=${flips} steps=${rec.steps.length} interval=${recorder.intervalTicks} memory=${(rec.bytes / 1024).toFixed(0)}KiB  record=${(recordMs / timelapseTicks).toFixed(3)}ms/tick  total=${((performance.now() - t0) / 1000).toFixed(1)}s`,
+		);
+	}
 }
 
 console.log(
@@ -216,3 +257,14 @@ await benchCase(
 	1800,
 	2800,
 );
+if (process.argv.includes("--timelapse")) {
+	// 18,000 ticks is ten minutes of simulation at 1x.
+	await benchCase(
+		"timelapse (2400x1200)",
+		[["Russia"], ["China"]],
+		2400,
+		1200,
+		2800,
+		18_000,
+	);
+}

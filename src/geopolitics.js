@@ -145,7 +145,11 @@ export function createGeopolitics(runtime, hooks = {}) {
 	function onWarStart() {
 		active = true;
 		const sideCount = (runtime.sides || []).filter((s) => s?.length).length;
-		tension = clamp(Math.max(tension * 0.5, 14 + sideCount * 4), 0, 100);
+		// Coalition wars start hotter: every extra nation drawn in raises the baseline.
+		const nations = combatantIds().size;
+		const baseline =
+			14 + sideCount * 4 + Math.min(34, Math.max(0, nations - 2) * 2);
+		tension = clamp(Math.max(tension * 0.5, baseline), 0, 100);
 		theaterCells = 0;
 		for (const list of runtime.sides || []) {
 			for (const c of list || []) theaterCells += c?.initialCells || 0;
