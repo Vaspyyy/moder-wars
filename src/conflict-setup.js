@@ -146,15 +146,17 @@ export function createConflictSetup(runtime) {
 			const sideColor =
 				runtime.sideColors[sideIdx] ||
 				runtime.DEFAULT_SIDE_COLORS[sideIdx % runtime.MAX_SIDES];
-			sideHeader.style.color = sideColor.replace(runtime.rgbaRe, "1)");
+			const solidSideColor = sideColor.replace(runtime.rgbaRe, "1)");
+			sideHeader.style.color = "#f3efe2";
 			sideHeader.style.backgroundColor = sideColor.replace(
 				runtime.rgbaRe,
-				runtime.activeSideIndex === sideIdx ? "0.2)" : "0.1)",
+				runtime.activeSideIndex === sideIdx ? "0.24)" : "0.12)",
 			);
 			sideHeader.style.borderColor = sideColor.replace(
 				runtime.rgbaRe,
-				runtime.activeSideIndex === sideIdx ? "1)" : "0.5)",
+				runtime.activeSideIndex === sideIdx ? "0.95)" : "0.45)",
 			);
+			sideHeader.style.borderLeft = `4px solid ${solidSideColor}`;
 
 			sideHeader.onclick = () => {
 				runtime.activeSideIndex = sideIdx;
@@ -230,7 +232,7 @@ export function createConflictSetup(runtime) {
 								{
 									className: "mini-btn buff-toggle-btn",
 									title:
-										"Adjust combat buffs: use ◀ / ▶ to move between CRIPPLED, WEAKENED, NONE, GOLIATH, DEITY, GODLY. Hold ALT while clicking to change an invisible buff that only affects combat.",
+										"Adjust combat modifiers: use ◀ / ▶ to move between MAJOR PENALTY, MINOR PENALTY, NONE, SMALL BUFF, MEDIUM BUFF, LARGE BUFF. Hold ALT while clicking to set a hidden modifier that only affects combat.",
 									style: { background: bMeta.color, color: bMeta.textColor },
 								},
 								el("span", {
@@ -581,7 +583,7 @@ export function createConflictSetup(runtime) {
 		runtime.godModeBtn.style.display =
 			runtime.gameMode === "CONQUEST" ? "block" : "none";
 		runtime.forcePeaceBtn.style.display = "none";
-		runtime.resetBtn.style.display = "block";
+		if (runtime.resetBtn) runtime.resetBtn.style.display = "block";
 		runtime.restartScenarioBtn.style.display = "block";
 		updateSidesUI();
 		runtime.updateRestartVisibility();

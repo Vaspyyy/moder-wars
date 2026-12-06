@@ -207,6 +207,20 @@ pub struct World {
     pocket_wipe_acc_n: u32,
     /// Exchange buffer for `export_continuity` / `import_continuity` (JS handoffs).
     pub continuity_buf: Vec<f64>,
+    /// Recently flipped warzone cell indices queued for local frontline smoothing.
+    recent_flipped: Vec<u32>,
+    /// Reusable scratch buffers for `smooth_live_frontline`.
+    smooth_candidates: Vec<u32>,
+    smooth_unit_cells: Vec<(u32, i8)>,
+    smooth_pending: Vec<(usize, u16)>,
+    /// Per-tick precomputed symmetric combat/movement modifiers (zero allocations per tick).
+    unit_dealt_mult: Vec<f32>,
+    unit_taken_mult: Vec<f32>,
+    unit_speed_mult: Vec<f32>,
+    unit_encircled: Vec<u8>,
+    unit_friendly_land: Vec<u8>,
+    unit_is_super: Vec<u8>,
+    unit_engagements: Vec<u8>,
 }
 
 /// Layout version of the continuity buffer exchanged across JS handoffs.
@@ -270,6 +284,17 @@ impl World {
             pocket_wipe_acc_lng: 0.0,
             pocket_wipe_acc_n: 0,
             continuity_buf: Vec::new(),
+            recent_flipped: Vec::with_capacity(512),
+            smooth_candidates: Vec::with_capacity(2048),
+            smooth_unit_cells: Vec::with_capacity(4096),
+            smooth_pending: Vec::with_capacity(256),
+            unit_dealt_mult: Vec::with_capacity(4096),
+            unit_taken_mult: Vec::with_capacity(4096),
+            unit_speed_mult: Vec::with_capacity(4096),
+            unit_encircled: Vec::with_capacity(4096),
+            unit_friendly_land: Vec::with_capacity(4096),
+            unit_is_super: Vec::with_capacity(4096),
+            unit_engagements: Vec::with_capacity(4096),
         }
     }
 
@@ -1160,17 +1185,28 @@ impl World {
             self.ai.pack_render_plans(active_mask);
         }
 
-        // 3. Unit combat, separation, movement & capture (single cache-friendly pass)
+        // 3a. Precompute symmetric per-unit combat & movement modifiers so BOTH units (i and j)
+        //     apply their full terrain, river, city, entrenchment, doctrine, org, and supply modifiers
+        //     regardless of array index order (fixes Side 0 index-order advantage).
         self.units.render_battles.clear();
-        let base_speed = 0.003 * STEP_SCALE;
-        let naval_speed = 0.025 * STEP_SCALE;
-        // Realistic brigade combat lethality: Organization breaks first (creating HOI4-style
-        // retreats & encirclements), while manpower attrition unfolds over weeks/months.
-        let combat_base = 0.7 * STEP_SCALE * 0.14;
+        let base_speed = 0.0024 * STEP_SCALE;
+        let naval_speed = 0.024 * STEP_SCALE;
+        // Slower, meatier brigade lethality: Organization breaks before manpower evaporates,
+        // letting entrenchment, supply drag, terrain & mobilization waves decide campaigns.
+        let combat_base = 0.7 * STEP_SCALE * 0.085;
         let engage_r_sq = 0.30f32 * 0.30;
         let detect_r_sq = 0.85f32 * 0.85;
         let repulse_r_sq = 0.24f32 * 0.24;
-        let capture_radius_cells: isize = ((0.35 / self.grid.res).round() as isize).clamp(1, 4);
+        let capture_radius_cells: isize = ((0.24 / self.grid.res).round() as isize).clamp(1, 3);
+
+        self.unit_dealt_mult.resize(n_units, 1.0);
+        self.unit_taken_mult.resize(n_units, 1.0);
+        self.unit_speed_mult.resize(n_units, 1.0);
+        self.unit_encircled.resize(n_units, 0);
+        self.unit_friendly_land.resize(n_units, 0);
+        self.unit_is_super.resize(n_units, 0);
+        self.unit_engagements.clear();
+        self.unit_engagements.resize(n_units, 0);
 
         for i in 0..n_units {
             if (self.units.flags[i] & UNIT_FLAG_DEAD) != 0 {
@@ -1202,27 +1238,28 @@ impl World {
             // Combined-arms archetype modifiers (Infantry, Armor, Artillery, Amphibious)
             match kind {
                 UNIT_KIND_ARMOR => {
-                    speed_mult *= 1.42;
-                    dealt_mult *= 1.38;
+                    speed_mult *= 1.38;
+                    dealt_mult *= 1.32;
                 }
                 UNIT_KIND_ARTILLERY => {
                     speed_mult *= 0.80;
-                    dealt_mult *= 1.18;
+                    dealt_mult *= 1.16;
                     taken_mult *= 1.15;
                 }
                 UNIT_KIND_AMPHIBIOUS => {
                     speed_mult *= 1.06;
-                    dealt_mult *= 1.14;
+                    dealt_mult *= 1.12;
                 }
                 _ => {
                     // Infantry line-holding resilience
-                    taken_mult *= 0.92;
+                    taken_mult *= 0.88;
                 }
             }
 
+            // Modest breakthrough momentum (avoids runaway chain-wipe snowballing)
             if self.units.victory_boost[i] > 0 {
-                dealt_mult *= 1.35;
-                speed_mult *= 1.25;
+                dealt_mult *= 1.10;
+                speed_mult *= 1.10;
             }
 
             let mtn = if mountains && !at_sea && cidx >= 0 {
@@ -1233,12 +1270,12 @@ impl World {
             if mtn > 0.0 {
                 let mtn_speed_pen = if kind == UNIT_KIND_ARMOR { 0.78 } else { 0.58 };
                 speed_mult *= (1.0 - mtn_speed_pen * mtn).max(0.18);
-                dealt_mult *= 1.0 - (if kind == UNIT_KIND_ARMOR { 0.45 } else { 0.30 }) * mtn;
+                dealt_mult *= 1.0 - (if kind == UNIT_KIND_ARMOR { 0.45 } else { 0.28 }) * mtn;
                 taken_mult *= 1.0
                     - (if kind == UNIT_KIND_INFANTRY {
-                        0.42
+                        0.46
                     } else {
-                        0.30
+                        0.34
                     }) * mtn;
             }
             if is_alpen {
@@ -1255,20 +1292,52 @@ impl World {
                 -1
             };
             let on_friendly_land = !at_sea && cell_side == side as i8;
+            let on_sovereign_home =
+                on_friendly_land && cidx >= 0 && self.grid.sovereign[cidx as usize] == country;
+            if on_sovereign_home {
+                // Baseline homeland defender advantage (local knowledge, prepared roads & depots)
+                taken_mult *= 0.84;
+                let cid_u = country as usize;
+                if cid_u < self.country_slot.len() {
+                    let slot = self.country_slot[cid_u];
+                    if slot != u16::MAX {
+                        let initial = self.countries[slot as usize].initial_cells.max(1) as f32;
+                        let controlled = self.grid.country_controlled[cid_u] as f32;
+                        let retained = (controlled / initial).clamp(0.0, 1.0);
+                        if retained < 0.65 {
+                            // Defensive desperation surge as invaders push deep into core homeland
+                            let desp = ((0.65 - retained) / 0.65).clamp(0.0, 1.0);
+                            taken_mult *= 1.0 - 0.18 * desp;
+                            dealt_mult *= 1.0 + 0.10 * desp;
+                        }
+                    }
+                }
+            }
             if on_river && kind != UNIT_KIND_AMPHIBIOUS {
                 if on_friendly_land {
-                    taken_mult *= 0.65;
+                    taken_mult *= 0.62;
                 } else {
-                    speed_mult *= if kind == UNIT_KIND_ARMOR { 0.58 } else { 0.68 };
+                    speed_mult *= if kind == UNIT_KIND_ARMOR { 0.56 } else { 0.66 };
                 }
             }
             let on_city = !at_sea && cidx >= 0 && self.is_city_cell(cidx as usize);
             if on_city && on_friendly_land {
                 taken_mult *= if kind == UNIT_KIND_INFANTRY {
-                    0.66
+                    0.62
                 } else {
-                    0.74
+                    0.72
                 };
+            }
+
+            // Entrenchment bonus: dug-in units absorb dramatically more punishment until displaced
+            let ent = if on_friendly_land {
+                self.units.entrench[i].clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            if ent > 0.01 {
+                taken_mult *= 1.0 - 0.36 * ent;
+                dealt_mult *= 1.0 + 0.16 * ent;
             }
 
             // Seasonal weather effects (winter frost & Rasputitsa mud seasons)
@@ -1298,7 +1367,7 @@ impl World {
                 }
                 DOCTRINE_ATTRITION => {
                     if on_friendly_land {
-                        taken_mult *= 0.84;
+                        taken_mult *= 0.82;
                     }
                     if kind == UNIT_KIND_ARTILLERY {
                         dealt_mult *= 1.18;
@@ -1312,8 +1381,8 @@ impl World {
                     }
                 }
                 DOCTRINE_GUERRILLA if on_friendly_land => {
-                    taken_mult *= 0.86;
-                    dealt_mult *= 1.06;
+                    taken_mult *= 0.82;
+                    dealt_mult *= 1.08;
                 }
                 _ => {}
             }
@@ -1331,9 +1400,46 @@ impl World {
                 let cc = self.grid.fine_to_coarse(cidx as usize);
                 if cc < self.ai.coarse_supplied.len() {
                     if self.grid.coarse_side[cc] != side as i8 {
-                        // Advancing through enemy-held ground: supply runs from the nearest
-                        // friendly line, never from the enemy's own (possibly cut-off) network.
-                        supply_dist = 10;
+                        // Connected to a friendly line only if an adjacent coarse block is supplied;
+                        // otherwise a unit deep inside enemy territory with no corridor is encircled.
+                        let cw = self.grid.cw as isize;
+                        let ch = self.grid.ch as isize;
+                        let bx = (cc % self.grid.cw) as isize;
+                        let by = (cc / self.grid.cw) as isize;
+                        let mut linked = false;
+                        'link: for dy in -1..=1 {
+                            let ny = by + dy;
+                            if ny < 0 || ny >= ch {
+                                continue;
+                            }
+                            for dx in -1..=1 {
+                                if dx == 0 && dy == 0 {
+                                    continue;
+                                }
+                                let nx = if self.grid.wraps {
+                                    (bx + dx).rem_euclid(cw)
+                                } else {
+                                    let tx = bx + dx;
+                                    if tx < 0 || tx >= cw {
+                                        continue;
+                                    }
+                                    tx
+                                };
+                                let ncc = (ny * cw + nx) as usize;
+                                if self.grid.coarse_side[ncc] == side as i8
+                                    && self.ai.coarse_supplied[ncc] != 0
+                                {
+                                    linked = true;
+                                    break 'link;
+                                }
+                            }
+                        }
+                        if linked {
+                            supply_dist = 11;
+                        } else {
+                            encircled = true;
+                            supply_dist = 255;
+                        }
                     } else if self.ai.coarse_supplied[cc] == 0 {
                         encircled = true;
                         supply_dist = 255;
@@ -1391,15 +1497,18 @@ impl World {
             } else {
                 self.units.flags[i] &= !UNIT_FLAG_ENCIRCLED;
                 self.units.encircled_ticks[i] = 0;
-                // Overstretched logistics (>14 coarse hops from city/hub) slows tempo slightly
-                if supply_dist > 14 {
-                    let stretch = ((supply_dist - 14) as f32 * 0.025).min(0.28);
+                // Overstretched logistics (>5 coarse hops from friendly city/hub) visibly slows deep offensives
+                if supply_dist > 5 {
+                    let stretch = ((supply_dist - 5) as f32 * 0.028).min(0.42);
                     speed_mult *= 1.0 - stretch;
-                    dealt_mult *= 1.0 - stretch * 0.7;
+                    dealt_mult *= 1.0 - stretch * 0.78;
                 }
                 // Recover Organization when out of combat and supplied
                 if self.tick.saturating_sub(self.units.last_combat_tick[i]) > 4 {
-                    let mut rec = 0.82 * (1.0 - (supply_dist.min(24) as f32) * 0.024) * ws_org_mult;
+                    let mut rec = 0.86 * (1.0 - (supply_dist.min(24) as f32) * 0.024) * ws_org_mult;
+                    if on_sovereign_home {
+                        rec *= 1.15;
+                    }
                     if doctrine == DOCTRINE_GUERRILLA && on_friendly_land {
                         rec *= 1.3;
                     }
@@ -1411,8 +1520,40 @@ impl World {
             let org_factor = 0.35 + 0.65 * org_ratio;
             dealt_mult *= org_factor;
             if self.units.org[i] < 15.0 {
-                speed_mult *= 0.70;
+                speed_mult *= 0.65;
             }
+
+            self.unit_dealt_mult[i] = dealt_mult;
+            self.unit_taken_mult[i] = taken_mult;
+            self.unit_speed_mult[i] = speed_mult;
+            self.unit_encircled[i] = u8::from(encircled);
+            self.unit_friendly_land[i] = u8::from(on_friendly_land);
+            self.unit_is_super[i] = u8::from(is_super);
+        }
+
+        // 3b. Symmetric proximity combat (with frontage width cap), separation, movement,
+        //     entrenchment buildup, and territory capture.
+        const CROWDING_WEIGHTS: [f32; 4] = [1.0, 0.62, 0.38, 0.25];
+        for i in 0..n_units {
+            if (self.units.flags[i] & UNIT_FLAG_DEAD) != 0 || self.units.deploy_ticks[i] > 0 {
+                continue;
+            }
+            let lat = self.units.lat[i];
+            let lng = self.units.lng[i];
+            let side = self.units.side[i] as usize;
+            if side >= MAX_SIDES {
+                continue;
+            }
+            let country = self.units.country[i];
+            let kind = self.units.kind[i];
+            let cidx = self.units.cell_idx[i];
+            let at_sea = (self.units.flags[i] & UNIT_FLAG_AT_SEA) != 0;
+            let dealt_mult = self.unit_dealt_mult[i];
+            let taken_mult = self.unit_taken_mult[i];
+            let speed_mult = self.unit_speed_mult[i];
+            let encircled = self.unit_encircled[i] != 0;
+            let on_friendly_land = self.unit_friendly_land[i] != 0;
+            let is_super = self.unit_is_super[i] != 0;
 
             let unit_engage_r_sq = if kind == UNIT_KIND_ARTILLERY {
                 0.56f32 * 0.56
@@ -1480,12 +1621,34 @@ impl World {
                             if dsq < melee_r_sq && self.units.org[j] >= 12.0 {
                                 enemy_in_melee = true;
                             }
-                            if i < j {
+                            if i < j && self.units.deploy_ticks[j] == 0 {
+                                let i_is_arty = kind == UNIT_KIND_ARTILLERY;
+                                let j_is_arty = self.units.kind[j] == UNIT_KIND_ARTILLERY;
+                                let cap_i: u8 = if i_is_arty { 4 } else { 3 };
+                                let cap_j: u8 = if j_is_arty { 4 } else { 3 };
+                                let slot_i = self.unit_engagements[i];
+                                let slot_j = self.unit_engagements[j];
+                                if slot_i >= cap_i && slot_j >= cap_j {
+                                    continue;
+                                }
+                                let width_i = if slot_i < cap_i {
+                                    self.unit_engagements[i] = slot_i + 1;
+                                    CROWDING_WEIGHTS[slot_i as usize]
+                                } else {
+                                    0.0
+                                };
+                                let width_j = if slot_j < cap_j {
+                                    self.unit_engagements[j] = slot_j + 1;
+                                    CROWDING_WEIGHTS[slot_j as usize]
+                                } else {
+                                    0.0
+                                };
+
                                 let dist = dsq.sqrt();
                                 let max_r = pair_engage_r_sq.sqrt();
                                 let falloff = (1.0 - dist / max_r).max(0.18);
-                                let (e_dealt, e_taken, _, _) =
-                                    self.country_modifiers(self.units.country[j]);
+                                let e_dealt = self.unit_dealt_mult[j];
+                                let e_taken = self.unit_taken_mult[j];
                                 let str_i = (self.units.personnel[i] as f32
                                     / self.nominal_personnel)
                                     .clamp(0.25, 6.0);
@@ -1494,8 +1657,6 @@ impl World {
                                     .clamp(0.25, 6.0);
 
                                 // Standoff artillery deals fire-support without taking melee return fire
-                                let i_is_arty = kind == UNIT_KIND_ARTILLERY;
-                                let j_is_arty = self.units.kind[j] == UNIT_KIND_ARTILLERY;
                                 let i_retaliation =
                                     if dist > 0.32 && !i_is_arty { 0.25 } else { 1.0 };
                                 let j_retaliation =
@@ -1506,36 +1667,49 @@ impl World {
                                     * dealt_mult
                                     * e_taken
                                     * str_i.sqrt()
-                                    * i_retaliation;
+                                    * i_retaliation
+                                    * width_i;
                                 let dmg_to_i = combat_base
                                     * falloff
                                     * e_dealt
                                     * taken_mult
                                     * str_j.sqrt()
-                                    * j_retaliation;
+                                    * j_retaliation
+                                    * width_j;
 
                                 // Armor & Artillery inflict extra Organization shock
                                 let org_shock_j = if kind == UNIT_KIND_ARMOR || i_is_arty {
-                                    2.2
+                                    1.9
                                 } else {
-                                    1.4
+                                    1.2
                                 };
-                                let org_shock_i =
-                                    if self.units.kind[j] == UNIT_KIND_ARMOR || j_is_arty {
-                                        2.2
-                                    } else {
-                                        1.4
-                                    };
-                                self.units.org[j] =
-                                    (self.units.org[j] - org_shock_j * falloff).max(0.0);
-                                self.units.org[i] =
-                                    (self.units.org[i] - org_shock_i * falloff).max(0.0);
+                                let org_shock_i = if self.units.kind[j] == UNIT_KIND_ARMOR
+                                    || j_is_arty
+                                {
+                                    1.9
+                                } else {
+                                    1.2
+                                };
+                                if width_i > 0.0 {
+                                    self.units.org[j] = (self.units.org[j]
+                                        - org_shock_j * falloff * width_i)
+                                        .max(0.0);
+                                }
+                                if width_j > 0.0 {
+                                    self.units.org[i] = (self.units.org[i]
+                                        - org_shock_i * falloff * width_j)
+                                        .max(0.0);
+                                }
 
                                 let c_j = self.units.country[j];
                                 let pre_j_men = self.units.personnel[j];
                                 let pre_i_men = self.units.personnel[i];
-                                self.apply_damage(j, dmg_to_j, country);
-                                self.apply_damage(i, dmg_to_i, c_j);
+                                if dmg_to_j > 0.0 {
+                                    self.apply_damage(j, dmg_to_j, country);
+                                }
+                                if dmg_to_i > 0.0 {
+                                    self.apply_damage(i, dmg_to_i, c_j);
+                                }
 
                                 if (self.units.flags[j] & UNIT_FLAG_DEAD) != 0
                                     && (self.units.flags[j] & UNIT_FLAG_ENCIRCLED) != 0
@@ -1560,10 +1734,10 @@ impl World {
                                 self.units.last_combat_tick[j] = self.tick;
 
                                 if (self.units.flags[j] & UNIT_FLAG_DEAD) != 0 {
-                                    self.units.victory_boost[i] = 120;
+                                    self.units.victory_boost[i] = 45;
                                 }
                                 if (self.units.flags[i] & UNIT_FLAG_DEAD) != 0 {
-                                    self.units.victory_boost[j] = 120;
+                                    self.units.victory_boost[j] = 45;
                                 }
 
                                 // Emit compact battle cluster (deduplicated coarsely)
@@ -1649,7 +1823,15 @@ impl World {
                             1.0
                         }
                 } else {
-                    base_speed * speed_mult * if on_friendly_land { 1.45 } else { 1.0 }
+                    // Brisk strategic rail/road redeployment behind friendly lines so mobilizing
+                    // city garrisons visibly stream to the front; deliberate pace inside enemy land.
+                    base_speed
+                        * speed_mult
+                        * if on_friendly_land {
+                            if enemy_in_engage { 0.90 } else { 1.85 }
+                        } else {
+                            0.88
+                        }
                 };
                 if enemy_in_engage {
                     step *= 0.25;
@@ -1678,6 +1860,34 @@ impl World {
                 self.units.dir_lng[i] = mv_lng;
             }
 
+            // Update unit entrenchment: holding ground on friendly land builds dig-in; moving drains it.
+            if at_sea || !on_friendly_land {
+                self.units.entrench[i] = (self.units.entrench[i] - 0.08).max(0.0);
+            } else {
+                let dlat_m = self.units.lat[i] - lat;
+                let dlng_m = wrap_lng_delta(self.units.lng[i] - lng);
+                let moved = (dlat_m * dlat_m + dlng_m * dlng_m).sqrt();
+                if moved < base_speed * 0.55 || enemy_in_melee {
+                    let (doc, _, _) = self.country_econ(country);
+                    let doc_mult = if doc == DOCTRINE_ATTRITION || doc == DOCTRINE_GUERRILLA {
+                        1.40
+                    } else {
+                        1.0
+                    };
+                    let kind_mult = if kind == UNIT_KIND_INFANTRY {
+                        1.20
+                    } else if kind == UNIT_KIND_ARMOR {
+                        0.65
+                    } else {
+                        0.90
+                    };
+                    self.units.entrench[i] =
+                        (self.units.entrench[i] + 0.0075 * doc_mult * kind_mult).min(1.0);
+                } else {
+                    self.units.entrench[i] = (self.units.entrench[i] - 0.055).max(0.0);
+                }
+            }
+
             // Territory capture: land units continuously flip enemy territory beneath them.
             // Full radius when uncontested; tighter footprint (`r = 1`) when advancing under ranged fire.
             let new_cidx = self
@@ -1693,7 +1903,7 @@ impl World {
                 let cy = (new_cidx / self.grid.width) as isize;
                 let r = if enemy_in_engage {
                     1
-                } else if is_super || (kind == UNIT_KIND_ARMOR && self.units.victory_boost[i] > 0) {
+                } else if is_super {
                     capture_radius_cells + 1
                 } else {
                     capture_radius_cells
@@ -1727,11 +1937,22 @@ impl World {
                             } else {
                                 country
                             };
-                            self.grid.set_owner(nidx, new_owner);
+                            if self.grid.set_owner(nidx, new_owner)
+                                && self.recent_flipped.len() < 4096
+                            {
+                                self.recent_flipped.push(nidx as u32);
+                            }
                         }
                     }
                 }
             }
+        }
+
+        // 3b. Local O(active frontier) frontline cohesion smoothing: removes isolated
+        //     1-cell fingers, holes, and diagonal checkerboards while fighting so zoomed-in
+        //     frontlines advance cleanly instead of forming pinched hourglass blobs.
+        if self.tick.is_multiple_of(8) && !self.recent_flipped.is_empty() {
+            self.smooth_live_frontline();
         }
 
         // 4. Emit aggregated Pocket Wipe callout when significant encircled forces collapse
@@ -1767,12 +1988,10 @@ impl World {
             self.units.purge_dead();
         }
 
-        // 7. Supplied brigade reinforcement & paced division training/mobilization
+        // 7. Supplied brigade reinforcement & staged wartime mobilization from cities
         if self.tick.is_multiple_of(30) {
             self.update_war_economy();
             self.reinforce_supplied_units();
-        }
-        if self.tick.is_multiple_of(45) {
             self.run_recruitment();
         }
         if self.tick.is_multiple_of(90) {
@@ -2009,7 +2228,7 @@ impl World {
                 continue;
             }
             let missing = cap_p - cur_p;
-            let want = ((cap_p as f32 * 0.03).ceil() as u32).max(15).min(missing);
+            let want = ((cap_p as f32 * 0.04).ceil() as u32).max(20).min(missing);
             let avail = self.side_recruitable[side].floor() as u32;
             let add = want.min(avail);
             if add == 0 {
@@ -2038,7 +2257,7 @@ impl World {
                 continue;
             }
             let retained = (controlled as f64 / c.initial_cells.max(1) as f64).clamp(0.1, 1.5);
-            let mut trickle = c.pop * 0.000006 * retained;
+            let mut trickle = c.pop * 0.000012 * retained;
             if c.capital_lost {
                 trickle *= 0.45;
             }
@@ -2078,94 +2297,288 @@ impl World {
             let initial = self.countries[ci].initial_cells.max(1);
             let city_count = self.countries[ci].city_count;
             let cur_units = self.countries[ci].unit_count;
-            let cap = ((effective_cells as f32 * 0.14 * (1.0 + city_count as f32 * 0.06)) as u32)
-                .clamp(8, self.max_units_per_side);
+            let pop_cap_bonus = (self.countries[ci].pop / 350_000.0).min(450.0) as f32;
+            let cap = ((effective_cells as f32 * 0.16 * (1.0 + city_count as f32 * 0.07))
+                + pop_cap_bonus)
+                .round() as u32;
+            let cap = cap.clamp(12, self.max_units_per_side);
             if cur_units >= cap {
                 continue;
             }
 
-            // Realistic gradual mobilization: ~1 new brigade per week per mid-sized nation
-            // instead of instant reserve dumping in the first 30 seconds.
-            let mut chance = 0.035
-                * ((effective_cells as f32 / initial as f32).min(2.0)
-                    + 0.30
-                    + city_count as f32 * 0.04);
+            // Staged mobilization from interior cities: nations ramp up from their small opening
+            // readiness force into full wartime strength over weeks/months, with an emergency
+            // homeland mobilization surge when losing core territory.
+            let retained_frac = (controlled as f32 / initial as f32).clamp(0.0, 2.0);
+            let reserves_in_units = (self.side_recruitable[side] / spu as f64) as f32;
+            let reserve_urgency = (reserves_in_units / (cur_units.max(4) as f32)).clamp(0.4, 2.6);
+            let homeland_surge = if retained_frac < 0.88 {
+                1.0 + ((0.88 - retained_frac) * 1.15).min(0.85)
+            } else {
+                1.0
+            };
+            let mut chance = 0.095
+                * (retained_frac.min(1.5) + 0.40 + city_count as f32 * 0.045)
+                * reserve_urgency
+                * homeland_surge;
             if self.countries[ci].capital_lost {
-                chance *= 0.25;
+                chance *= 0.40;
             }
             if self.countries[ci].buff == 3 {
-                chance *= 5.0;
+                chance *= 4.0;
             }
-            // Weary home fronts mobilize reluctantly
-            chance *= 0.5 + self.countries[ci].war_support / 100.0;
-            if self.rng.next_f32() >= chance.min(0.24) {
-                continue;
-            }
-
-            // Pick a controlled city or fallback cached spawn cell in O(1)
-            let mut spawn_pos: Option<(f32, f32, usize)> = None;
-            let city_len = self.countries[ci].own_city_indices.len();
-            if city_len > 0 {
-                let start = self.rng.range_usize(city_len);
-                for k in 0..city_len.min(8) {
-                    let c_idx =
-                        self.countries[ci].own_city_indices[(start + k) % city_len] as usize;
-                    let city = &self.cities[c_idx];
-                    if self.grid.side_at(city.cell as usize) == side as i8 {
-                        spawn_pos = Some((city.lat, city.lng, city.cell as usize));
-                        break;
-                    }
+            // Weary home fronts mobilize more slowly
+            chance *= 0.45 + (self.countries[ci].war_support / 100.0) * 0.70;
+            let waves = if reserves_in_units > 40.0 && chance > 0.65 {
+                3u32
+            } else if reserves_in_units > 14.0 && chance > 0.42 {
+                2u32
+            } else {
+                1u32
+            };
+            let roll_threshold = chance.min(0.62);
+            for _wave in 0..waves {
+                if self.side_unit_counts[side] >= self.max_units_per_side
+                    || self.countries[ci].unit_count >= cap
+                    || self.side_recruitable[side] < spu as f64
+                {
+                    break;
                 }
-            }
-            if spawn_pos.is_none() {
-                let sc_len = self.countries[ci].spawn_cells.len();
-                if sc_len > 0 {
-                    let start = self.rng.range_usize(sc_len);
-                    for k in 0..sc_len.min(8) {
-                        let cell = self.countries[ci].spawn_cells[(start + k) % sc_len] as usize;
-                        if self.grid.side_at(cell) == side as i8 {
-                            let (lat, lng) = self.grid.cell_center(cell);
-                            spawn_pos = Some((lat, lng, cell));
+                if self.rng.next_f32() >= roll_threshold {
+                    continue;
+                }
+
+                // Pick a controlled city (preferring interior population hubs) or fallback spawn cell
+                let mut spawn_pos: Option<(f32, f32, usize)> = None;
+                let city_len = self.countries[ci].own_city_indices.len();
+                if city_len > 0 {
+                    let start = self.rng.range_usize(city_len);
+                    for k in 0..city_len.min(8) {
+                        let c_idx =
+                            self.countries[ci].own_city_indices[(start + k) % city_len] as usize;
+                        let city = &self.cities[c_idx];
+                        if self.grid.side_at(city.cell as usize) == side as i8 {
+                            spawn_pos = Some((city.lat, city.lng, city.cell as usize));
                             break;
                         }
                     }
                 }
-            }
-
-            if let Some((lat, lng, cell)) = spawn_pos {
-                let is_alpen =
-                    self.grid.mountain_intensity(cell) > 0.35 && self.rng.next_f32() < 0.4;
-                let personnel = spu.round() as u32;
-                // Doctrine-driven force mix, gated by the nation's industrial equipment stockpile.
-                // Starved industries fall back to desperate infantry mobilization.
-                let doctrine = self.countries[ci].doctrine;
-                let roll = self.rng.next_f32();
-                let mut kind = if is_alpen {
-                    UNIT_KIND_INFANTRY
-                } else {
-                    doctrine_pick_kind(doctrine, roll)
-                };
-                if self.countries[ci].equipment < equipment_cost(kind) {
-                    kind = UNIT_KIND_INFANTRY;
+                if spawn_pos.is_none() {
+                    let sc_len = self.countries[ci].spawn_cells.len();
+                    if sc_len > 0 {
+                        let start = self.rng.range_usize(sc_len);
+                        for k in 0..sc_len.min(8) {
+                            let cell =
+                                self.countries[ci].spawn_cells[(start + k) % sc_len] as usize;
+                            if self.grid.side_at(cell) == side as i8 {
+                                let (lat, lng) = self.grid.cell_center(cell);
+                                spawn_pos = Some((lat, lng, cell));
+                                break;
+                            }
+                        }
+                    }
                 }
-                self.countries[ci].equipment =
-                    (self.countries[ci].equipment - equipment_cost(kind)).max(0.0);
-                self.units.spawn_with_kind(
-                    lat,
-                    lng,
-                    cid,
-                    side as u8,
-                    kind,
-                    personnel,
-                    self.nominal_personnel,
-                    self.unit_base_health,
-                    is_alpen,
-                    90,
-                );
-                self.side_recruitable[side] =
-                    (self.side_recruitable[side] - personnel as f64).max(0.0);
-                self.side_unit_counts[side] += 1;
-                self.countries[ci].unit_count += 1;
+
+                if let Some((lat, lng, cell)) = spawn_pos {
+                    let is_alpen =
+                        self.grid.mountain_intensity(cell) > 0.35 && self.rng.next_f32() < 0.4;
+                    let personnel = spu.round() as u32;
+                    // Doctrine-driven force mix, gated by the nation's industrial equipment stockpile.
+                    // Starved industries fall back to desperate infantry mobilization.
+                    let doctrine = self.countries[ci].doctrine;
+                    let roll = self.rng.next_f32();
+                    let mut kind = if is_alpen {
+                        UNIT_KIND_INFANTRY
+                    } else {
+                        doctrine_pick_kind(doctrine, roll)
+                    };
+                    if self.countries[ci].equipment < equipment_cost(kind) {
+                        kind = UNIT_KIND_INFANTRY;
+                    }
+                    self.countries[ci].equipment =
+                        (self.countries[ci].equipment - equipment_cost(kind)).max(0.0);
+                    self.units.spawn_with_kind(
+                        lat,
+                        lng,
+                        cid,
+                        side as u8,
+                        kind,
+                        personnel,
+                        self.nominal_personnel,
+                        self.unit_base_health,
+                        is_alpen,
+                        75,
+                    );
+                    self.side_recruitable[side] =
+                        (self.side_recruitable[side] - personnel as f64).max(0.0);
+                    self.side_unit_counts[side] += 1;
+                    self.countries[ci].unit_count += 1;
+                }
+            }
+        }
+    }
+
+    /// Smooths recently flipped warzone frontier cells in place (2 local passes),
+    /// eliminating isolated 1-cell spikes, enclosed 1-cell holes, and diagonal checkerboards
+    /// without ever flipping a cell occupied by a friendly unit.
+    fn smooth_live_frontline(&mut self) {
+        let w = self.grid.width;
+        let h = self.grid.height;
+        if w < 3 || h < 3 {
+            self.recent_flipped.clear();
+            return;
+        }
+        let war_land = FLAG_LAND | FLAG_WARZONE;
+
+        self.smooth_unit_cells.clear();
+        for i in 0..self.units.len() {
+            let cidx = self.units.cell_idx[i];
+            if cidx >= 0 {
+                self.smooth_unit_cells
+                    .push((cidx as u32, self.units.side[i] as i8));
+            }
+        }
+        self.smooth_unit_cells.sort_unstable();
+        self.smooth_unit_cells.dedup();
+
+        self.smooth_candidates.clear();
+        for &raw in &self.recent_flipped {
+            let idx = raw as usize;
+            let cx = (idx % w) as isize;
+            let cy = (idx / w) as isize;
+            for dy in -1..=1 {
+                let ny = cy + dy;
+                if ny < 0 || ny >= h as isize {
+                    continue;
+                }
+                let row = ny as usize * w;
+                for dx in -1..=1 {
+                    let Some(nx) = self.grid.wrap_x(cx + dx) else {
+                        continue;
+                    };
+                    let nidx = row + nx;
+                    if (self.grid.flags[nidx] & war_land) == war_land {
+                        self.smooth_candidates.push(nidx as u32);
+                    }
+                }
+            }
+        }
+        self.recent_flipped.clear();
+        if self.smooth_candidates.is_empty() {
+            return;
+        }
+        self.smooth_candidates.sort_unstable();
+        self.smooth_candidates.dedup();
+
+        for _pass in 0..2 {
+            self.smooth_pending.clear();
+            for &raw in &self.smooth_candidates {
+                let idx = raw as usize;
+                let cur_owner = self.grid.owner[idx];
+                let cur_side = self.grid.side_of_country(cur_owner);
+                if cur_side < 0 {
+                    continue;
+                }
+                // Never strip a cell that currently has a friendly unit standing inside it.
+                if self
+                    .smooth_unit_cells
+                    .binary_search(&(raw, cur_side))
+                    .is_ok()
+                {
+                    continue;
+                }
+                let x = (idx % w) as isize;
+                let y = (idx / w) as isize;
+
+                let mut friendly_ortho = 0u8;
+                let mut side_ortho = [0u8; MAX_SIDES];
+                let mut side_best_owner = [0u16; MAX_SIDES];
+                let mut side_diag = [0u8; MAX_SIDES];
+
+                for (dx, dy, is_ortho) in [
+                    (-1, 0, true),
+                    (1, 0, true),
+                    (0, -1, true),
+                    (0, 1, true),
+                    (-1, -1, false),
+                    (1, -1, false),
+                    (-1, 1, false),
+                    (1, 1, false),
+                ] {
+                    let ny = y + dy;
+                    if ny < 0 || ny >= h as isize {
+                        continue;
+                    }
+                    let Some(nx) = self.grid.wrap_x(x + dx) else {
+                        continue;
+                    };
+                    let nidx = ny as usize * w + nx;
+                    if (self.grid.flags[nidx] & war_land) != war_land {
+                        continue;
+                    }
+                    let n_owner = self.grid.owner[nidx];
+                    let n_side = self.grid.side_of_country(n_owner);
+                    if n_side < 0 {
+                        continue;
+                    }
+                    if n_side == cur_side {
+                        if is_ortho {
+                            friendly_ortho += 1;
+                        }
+                    } else if self.are_hostile(cur_side as usize, n_side as usize)
+                        && (n_side as usize) < MAX_SIDES
+                    {
+                        let ns = n_side as usize;
+                        if is_ortho {
+                            side_ortho[ns] += 1;
+                            if side_best_owner[ns] == 0 {
+                                side_best_owner[ns] = n_owner;
+                            }
+                        } else {
+                            side_diag[ns] += 1;
+                        }
+                    }
+                }
+
+                let is_city = (self.city_bits[idx >> 6] & (1u64 << (idx & 63))) != 0;
+                // Flip if surrounded on >=3 orthogonal sides by one hostile side (4 for cities),
+                // or an isolated 1-cell diagonal/coastal spike (0 friendly ortho, >=2 hostile ortho + >=2 diag).
+                let mut best_side = usize::MAX;
+                let mut best_score = 0u8;
+                for s in 0..self.side_count.min(MAX_SIDES) {
+                    let oc = side_ortho[s];
+                    let dc = side_diag[s];
+                    let qualifies = if is_city {
+                        oc >= 4
+                    } else {
+                        oc >= 3 || (friendly_ortho == 0 && oc >= 2 && dc >= 2)
+                    };
+                    if qualifies {
+                        let score = oc * 4 + dc;
+                        if score > best_score {
+                            best_score = score;
+                            best_side = s;
+                        }
+                    }
+                }
+                if best_side != usize::MAX && side_best_owner[best_side] > 0 {
+                    let sov = self.grid.sovereign[idx];
+                    let target_owner = if self.grid.side_of_country(sov) == best_side as i8 {
+                        sov
+                    } else {
+                        side_best_owner[best_side]
+                    };
+                    if target_owner != cur_owner {
+                        self.smooth_pending.push((idx, target_owner));
+                    }
+                }
+            }
+            if self.smooth_pending.is_empty() {
+                break;
+            }
+            for i in 0..self.smooth_pending.len() {
+                let (idx, new_owner) = self.smooth_pending[i];
+                self.grid.set_owner(idx, new_owner);
             }
         }
     }
@@ -2356,37 +2769,107 @@ impl World {
                 .map(|c| c.id)
                 .unwrap_or(0);
 
-            // Hand over remaining sovereign cells of capitulated country in active war bbox
-            // BEFORE clearing `country_side[cid]` so `set_owner` updates `side_cells` cleanly.
-            if winner_country > 0 {
-                for y in self.grid.war_y0..self.grid.war_y1 {
-                    let row = y * self.grid.width;
-                    for x in self.grid.war_x0..self.grid.war_x1 {
+            // Hand over remaining unoccupied cells of capitulated country in active war bbox
+            // via multi-source BFS from hostile-side occupied neighbors (falling back to
+            // `winner_country` only for isolated zero-contact components).
+            // Keep `self.grid.sovereign[idx]` intact until final treaty settlement (`apply_treaty`),
+            // and update `owner` BEFORE clearing `country_side[cid]` so `set_owner` updates
+            // `side_cells` and `country_controlled` cleanly.
+            if winner_country > 0
+                && self.grid.war_x0 < self.grid.war_x1
+                && self.grid.war_y0 < self.grid.war_y1
+            {
+                let w = self.grid.width;
+                let h = self.grid.height;
+                let wx0 = self.grid.war_x0;
+                let wy0 = self.grid.war_y0;
+                let wx1 = self.grid.war_x1;
+                let wy1 = self.grid.war_y1;
+
+                let mut seeds: Vec<(usize, u16)> = Vec::new();
+                for y in wy0..wy1 {
+                    let row = y * w;
+                    for x in wx0..wx1 {
                         let idx = row + x;
-                        if self.grid.owner[idx] == cid {
-                            self.grid.set_owner(idx, winner_country);
+                        if !self.grid.is_land(idx) || self.grid.owner[idx] != cid {
+                            continue;
                         }
-                        if self.grid.sovereign[idx] == cid {
-                            let final_owner =
-                                if self.grid.owner[idx] > 0 && self.grid.owner[idx] != cid {
-                                    self.grid.owner[idx]
-                                } else {
-                                    winner_country
-                                };
-                            if self.grid.owner[idx] != final_owner {
-                                self.grid.set_owner(idx, final_owner);
+                        let mut best_occ = 0u16;
+                        let mut best_is_winner_side = false;
+                        for (dx, dy) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
+                            let ny = y as isize + dy;
+                            if ny < 0 || ny >= h as isize {
+                                continue;
                             }
-                            self.grid.sovereign[idx] = final_owner;
-                            let fo_uid = final_owner as usize;
-                            if fo_uid < self.grid.country_sovereign_cells.len() {
-                                self.grid.country_sovereign_cells[fo_uid] += 1;
-                                self.grid.country_controlled[fo_uid] += 1;
+                            let Some(nx) = self.grid.wrap_x(x as isize + dx) else {
+                                continue;
+                            };
+                            let nidx = ny as usize * w + nx;
+                            if !self.grid.is_land(nidx) {
+                                continue;
                             }
-                            let loser_uid = cid as usize;
-                            if loser_uid < self.grid.country_sovereign_cells.len() {
-                                self.grid.country_sovereign_cells[loser_uid] =
-                                    self.grid.country_sovereign_cells[loser_uid].saturating_sub(1);
+                            let n_own = self.grid.owner[nidx];
+                            if n_own == 0 || n_own == cid {
+                                continue;
                             }
+                            let n_side = self.grid.side_of_country(n_own);
+                            if n_side < 0 || !self.are_hostile(old_side, n_side as usize) {
+                                continue;
+                            }
+                            let is_win_side = n_side == winner_side as i8;
+                            if best_occ == 0
+                                || (is_win_side && !best_is_winner_side)
+                                || (is_win_side == best_is_winner_side && n_own < best_occ)
+                            {
+                                best_occ = n_own;
+                                best_is_winner_side = is_win_side;
+                            }
+                        }
+                        if best_occ > 0 {
+                            seeds.push((idx, best_occ));
+                        }
+                    }
+                }
+
+                let mut queue: Vec<usize> = Vec::with_capacity(seeds.len() * 2);
+                for (idx, occ_id) in seeds {
+                    if self.grid.owner[idx] == cid && self.grid.set_owner(idx, occ_id) {
+                        queue.push(idx);
+                    }
+                }
+
+                let mut head = 0usize;
+                while head < queue.len() {
+                    let u = queue[head];
+                    head += 1;
+                    let occ_id = self.grid.owner[u];
+                    let ux = u % w;
+                    let uy = u / w;
+                    for (dx, dy) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
+                        let ny = uy as isize + dy;
+                        if ny < 0 || ny >= h as isize {
+                            continue;
+                        }
+                        let Some(nx) = self.grid.wrap_x(ux as isize + dx) else {
+                            continue;
+                        };
+                        let nidx = ny as usize * w + nx;
+                        if self.grid.is_land(nidx)
+                            && self.grid.owner[nidx] == cid
+                            && self.grid.set_owner(nidx, occ_id)
+                        {
+                            queue.push(nidx);
+                        }
+                    }
+                }
+
+                // Fallback for isolated zero-contact components (e.g. unoccupied islands)
+                for y in wy0..wy1 {
+                    let row = y * w;
+                    for x in wx0..wx1 {
+                        let idx = row + x;
+                        if self.grid.is_land(idx) && self.grid.owner[idx] == cid {
+                            self.grid.set_owner(idx, winner_country);
                         }
                     }
                 }
@@ -2906,5 +3389,106 @@ mod tests {
             "landless countries can't join"
         );
         w.step_ticks(200);
+    }
+
+    #[test]
+    fn capitulation_preserves_sovereign_warzone_and_flood_fills_pockets() {
+        let mut w = World::new(200, 100, 0.2, 42);
+        w.war_grace_ticks = 0;
+        // Side 0: country 1 (winner_country, at x=10..30) and ally country 3 (at x=30..50).
+        // Side 1: country 2 (mainland at x=50..90, isolated island at x=120..135),
+        //         plus ally country 4 (at x=150..170) so the war stays active after 2 capitulates.
+        w.set_country(1, 0, 0, 0, 0, 0.0, 0.0, 50_000_000.0, 0);
+        w.set_country(3, 0, 0, 0, 0, 0.0, 0.0, 20_000_000.0, 0);
+        w.set_country(2, 1, 0, 0, 0, 0.0, 0.0, 20_000_000.0, 0);
+        w.set_country(4, 1, 0, 0, 0, 0.0, 0.0, 40_000_000.0, 0);
+        w.set_hostile(0, 1, true);
+
+        for y in 30..60 {
+            for x in 10..30 {
+                let idx = y * 200 + x;
+                w.grid.owner[idx] = 1;
+                w.grid.sovereign[idx] = 1;
+                w.grid.flags[idx] = FLAG_LAND | FLAG_WARZONE;
+            }
+            for x in 30..50 {
+                let idx = y * 200 + x;
+                w.grid.owner[idx] = 3;
+                w.grid.sovereign[idx] = 3;
+                w.grid.flags[idx] = FLAG_LAND | FLAG_WARZONE;
+            }
+            for x in 50..90 {
+                let idx = y * 200 + x;
+                w.grid.owner[idx] = 2;
+                w.grid.sovereign[idx] = 2;
+                w.grid.flags[idx] = FLAG_LAND | FLAG_WARZONE;
+            }
+            for x in 150..170 {
+                let idx = y * 200 + x;
+                w.grid.owner[idx] = 4;
+                w.grid.sovereign[idx] = 4;
+                w.grid.flags[idx] = FLAG_LAND | FLAG_WARZONE;
+            }
+        }
+        // Isolated zero-contact island of country 2 surrounded by water (15 cells)
+        for y in 40..45 {
+            for x in 120..123 {
+                let idx = y * 200 + x;
+                w.grid.owner[idx] = 2;
+                w.grid.sovereign[idx] = 2;
+                w.grid.flags[idx] = FLAG_LAND | FLAG_WARZONE;
+            }
+        }
+        w.add_city(45 * 200 + 20, 1, 1_000_000, true);
+        w.add_city(45 * 200 + 40, 3, 1_000_000, true);
+        w.add_city(45 * 200 + 160, 4, 1_000_000, true);
+        let (lat1, lng1) = w.grid.cell_center(45 * 200 + 20);
+        w.units.spawn(lat1, lng1, 1, 0, 1000, 1000.0, 100.0, false, 0);
+        let (lat4, lng4) = w.grid.cell_center(45 * 200 + 160);
+        w.units.spawn(lat4, lng4, 4, 1, 1000, 1000.0, 100.0, false, 0);
+        w.finalize_init();
+
+        // Ally 3 occupies x=50..88 of country 2, leaving a 60-cell unoccupied mainland
+        // pocket (x=88..90) + 15-cell island = 75 / 1215 (< 8% with 0 units -> capitulates).
+        for y in 30..60 {
+            for x in 50..88 {
+                w.grid.set_owner(y * 200 + x, 3);
+            }
+        }
+        w.step_ticks(60);
+
+        let slot2 = w.country_slot[2] as usize;
+        assert!(!w.countries[slot2].active, "country 2 capitulated");
+        assert!(!w.war_over, "country 4 keeps side 1 in the war");
+
+        // Sovereign stays intact mid-war; mainland pocket flood-fills into local occupier 3;
+        // zero-contact island falls back to winner_country (1).
+        for y in 30..60 {
+            for x in 50..90 {
+                let idx = y * 200 + x;
+                assert_eq!(w.grid.sovereign[idx], 2, "sovereign stays 2 at ({x},{y})");
+                assert_eq!(
+                    w.grid.owner[idx], 3,
+                    "mainland pocket merges into contiguous occupier 3 at ({x},{y})"
+                );
+            }
+        }
+        for y in 40..45 {
+            for x in 120..123 {
+                let idx = y * 200 + x;
+                assert_eq!(w.grid.sovereign[idx], 2, "island sovereign stays 2");
+                assert_eq!(
+                    w.grid.owner[idx], 1,
+                    "zero-contact island falls back to winner_country 1"
+                );
+            }
+        }
+
+        // Rebuilding derived grid keeps FLAG_WARZONE on occupied cells of capitulated nations.
+        w.grid.rebuild_derived();
+        assert!(w.grid.is_warzone(45 * 200 + 89));
+        assert!(w.grid.is_warzone(42 * 200 + 121));
+        assert_eq!(w.grid.country_controlled[2], 0);
+        assert_eq!(w.grid.country_sovereign_cells[2], 1215);
     }
 }

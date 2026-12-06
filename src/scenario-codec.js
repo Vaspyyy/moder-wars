@@ -33,7 +33,7 @@ export async function sha256Hex(input) {
 export const COMPILED_SCENARIO_URLS = Object.freeze({
 	ukraine2023:
 		"assets/maps/compiled/ukraine-2023-v3.mwsc.gz?rev=6c3bd474fe7a8717",
-	modern: "assets/maps/compiled/world-map-2026-v3.mwsc.gz?rev=27c53583672479ed",
+	modern: "assets/maps/compiled/world-map-2026-v3.mwsc.gz?rev=15ef3279a290b846",
 	// Benchmark baseline and country-import source; not offered in the menus.
 	modern2022:
 		"assets/maps/compiled/world-map-2022-v3.mwsc.gz?rev=a40b8db35255df20",

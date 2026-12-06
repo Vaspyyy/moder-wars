@@ -150,7 +150,7 @@ export function generateScenarioSnapshot(
 		startDate:
 			gameTimeDate || timeSystemCheckbox?.checked
 				? {
-						year: Number(gameTimeDate?.year || timeYearInput?.value || 1936),
+						year: Number(gameTimeDate?.year || timeYearInput?.value || 2026),
 						month: Number(gameTimeDate?.month || timeMonthInput?.value || 1),
 						day: Number(gameTimeDate?.day || timeDayInput?.value || 1),
 					}

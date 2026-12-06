@@ -4,14 +4,14 @@
 	"generator": "scripts/export-native-golden.mjs",
 	"note": "Exact answers from the JavaScript game. Do not edit by hand; regenerate with the generator.",
 	"file": "assets/maps/compiled/world-map-2026-v3.mwsc.gz",
-	"sha256Gzip": "27c53583672479edb09f41d87d6c9f35d5c348bb0cbdb786176a0442547bc640",
-	"sha256Raw": "b27c86e4bef898b9a6fef5fb3f02a7f1da0af4be5f4e8a4dc13c066368e45872",
-	"rawBytes": 382132,
+	"sha256Gzip": "15ef3279a290b84650d203a43a2fad2be12491beb3e83cb7e16cd19fd8280a57",
+	"sha256Raw": "be1ef56d0801a0760ee99ad20036df71ddcdbaa03c068f33ec3adbaa52a2a9f2",
+	"rawBytes": 382147,
 	"header": {
 		"magic": "MWSC",
 		"version": 3,
 		"headerBytes": 32,
-		"metadataBytes": 229343,
+		"metadataBytes": 229358,
 		"entryCount": 2028934,
 		"payloadBytes": 144461,
 		"savedBytes": 1,
@@ -6127,7 +6127,7 @@
 	],
 	"cities": {
 		"count": 1133,
-		"capitals": 182,
+		"capitals": 166,
 		"totalPop": 1381225524,
 		"first": {
 			"id": 1,
@@ -6144,7 +6144,7 @@
 			"lat": 36.30492313397952,
 			"lng": 40.35278320312501,
 			"ownerId": 154,
-			"isCapital": true,
+			"isCapital": false,
 			"pop": 0
 		},
 		"largest": {

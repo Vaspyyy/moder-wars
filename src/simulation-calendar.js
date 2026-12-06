@@ -1,4 +1,12 @@
 // Dependencies are supplied by the application; this module does not import it.
+import {
+	formatEditorialDate,
+	formatHudDate,
+	formatNumericGameDate,
+} from "./format.js";
+
+export { formatEditorialDate, formatHudDate, formatNumericGameDate };
+
 export function createSimulationCalendar(runtime) {
 	function setGameTimeFromInputs() {
 		if (!runtime.timeSystemCheckbox?.checked) {
@@ -14,7 +22,7 @@ export function createSimulationCalendar(runtime) {
 		const d = parseInt(runtime.timeDayInput.value || "0", 10);
 		if (!y || !m || !d) {
 			// fallback default if user left blanks
-			runtime.gameTimeDate = { year: 1936, month: 1, day: 1 };
+			runtime.gameTimeDate = { year: 2026, month: 1, day: 1 };
 		} else {
 			runtime.gameTimeDate = { year: y, month: m, day: d };
 		}
@@ -27,11 +35,17 @@ export function createSimulationCalendar(runtime) {
 	}
 
 	function formatGameDate() {
-		if (!runtime.gameTimeDate) return "0000/00/00";
-		const y = runtime.gameTimeDate.year.toString().padStart(4, "0");
-		const m = runtime.gameTimeDate.month.toString().padStart(2, "0");
-		const d = runtime.gameTimeDate.day.toString().padStart(2, "0");
-		return `${y}/${m}/${d}`;
+		if (!runtime.gameTimeDate) return "";
+		return formatHudDate(runtime.gameTimeDate);
+	}
+
+	function formatEditorialGameDate() {
+		if (!runtime.gameTimeDate) return "";
+		return formatEditorialDate(runtime.gameTimeDate);
+	}
+
+	function formatNumericDate() {
+		return formatNumericGameDate(runtime.gameTimeDate);
 	}
 
 	function daysInMonth(year, month) {
@@ -94,6 +108,8 @@ export function createSimulationCalendar(runtime) {
 	return {
 		setGameTimeFromInputs,
 		formatGameDate,
+		formatEditorialGameDate,
+		formatNumericDate,
 		daysInMonth,
 		advanceGameDateOneDay,
 		tickGameTime,

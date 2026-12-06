@@ -104,21 +104,64 @@ export function createMapInput(runtime) {
 	function bindMapCoordinatesMousemove() {
 		let frame = 0;
 		let position = null;
+		let pointer = null;
+		const hideHoverTooltip = () => {
+			runtime.influenceLayer?.setHoverCountryId?.(-1);
+			const tooltip = document.getElementById("map-hover-tooltip");
+			if (tooltip) tooltip.hidden = true;
+		};
 		const update = (e) => {
 			position = e.latlng;
+			pointer = e.originalEvent
+				? { x: e.originalEvent.clientX, y: e.originalEvent.clientY }
+				: null;
 			if (frame) return;
 			frame = requestAnimationFrame(() => {
 				frame = 0;
 				const text = `${position.lat.toFixed(4)}, ${position.lng.toFixed(4)}`;
 				if (runtime.coordsDisplay.textContent !== text)
 					runtime.coordsDisplay.textContent = text;
+				const info = runtime.getCountryHoverInfo?.(position.lat, position.lng);
+				const hoverId = info ? (info.countryId ?? info.id ?? -1) : -1;
+				runtime.influenceLayer?.setHoverCountryId?.(hoverId);
+				const tooltip = document.getElementById("map-hover-tooltip");
+				if (tooltip) {
+					const show = Boolean(
+						info?.name &&
+							(info.overlordName ||
+								info.overlordId ||
+								runtime.mapMode === 4 ||
+								info.occupiedByName),
+					);
+					if (show && pointer) {
+						let label = info.name;
+						if (info.overlordName) {
+							label = `${info.name} (Puppet of ${info.overlordName})`;
+						} else if (info.occupiedByName) {
+							label = `${info.name} (Occupied by ${info.occupiedByName})`;
+						}
+						if (tooltip.textContent !== label) tooltip.textContent = label;
+						tooltip.hidden = false;
+						const maxX =
+							typeof window !== "undefined" ? window.innerWidth - 220 : 1000;
+						const maxY =
+							typeof window !== "undefined" ? window.innerHeight - 40 : 700;
+						tooltip.style.left = `${Math.max(8, Math.min(maxX, pointer.x + 14))}px`;
+						tooltip.style.top = `${Math.max(8, Math.min(maxY, pointer.y + 14))}px`;
+					} else {
+						tooltip.hidden = true;
+					}
+				}
 			});
 		};
 		runtime.map.on("mousemove", update);
+		runtime.map.on("mouseout", hideHoverTooltip);
 		runtime.map.on("unload", () => {
 			if (frame) cancelAnimationFrame(frame);
 			frame = 0;
+			hideHoverTooltip();
 			runtime.map.off("mousemove", update);
+			runtime.map.off("mouseout", hideHoverTooltip);
 		});
 	}
 

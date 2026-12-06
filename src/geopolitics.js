@@ -6,6 +6,14 @@
  * The module never touches the DOM; `hooks` connect it to the simulation and UI.
  */
 
+import {
+	conjugateSideVerb,
+	formatThousands,
+	getSideDescriptor,
+} from "./format.js";
+
+export { formatThousands };
+
 const TICKS_PER_SECOND = 30;
 
 export const TENSION_LEVELS = Object.freeze([
@@ -30,12 +38,6 @@ export function tensionLevel(tension) {
 }
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-
-function formatThousands(n) {
-	if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)} million`;
-	if (n >= 1000) return `${Math.round(n / 1000)},000`;
-	return String(Math.round(n));
-}
 
 /**
  * @param {object} runtime live game state (sides, countryMetadata, latestCountryStats, ...)
@@ -87,12 +89,49 @@ export function createGeopolitics(runtime, hooks = {}) {
 		return ids;
 	}
 
-	function sideDisplayName(sideIdx) {
-		if (typeof runtime.getSideDisplayName === "function") {
-			return runtime.getSideDisplayName(sideIdx);
+	function sideDescriptor(sideIdx) {
+		if (typeof runtime.getSideDescriptor === "function") {
+			return runtime.getSideDescriptor(sideIdx);
 		}
+		const sideList = (runtime.sides?.[sideIdx] || [])
+			.filter((c) => c?.id)
+			.map((c) => ({
+				...(meta(c.id) || {}),
+				...c,
+				name: c.name || nameOf(c.id),
+			}));
+		const desc = sideList.length
+			? getSideDescriptor(sideList, {
+					flashpointId: runtime.activeFlashpointId || undefined,
+					sideIndex: sideIdx,
+				})
+			: null;
+		if (typeof runtime.getSideDisplayName === "function") {
+			const custom = runtime.getSideDisplayName(sideIdx);
+			if (desc && custom === desc.name) return desc;
+			if (custom) {
+				const isPlural = /\band\b|\bAllies\b|\bForces\b/i.test(custom);
+				return {
+					name: custom,
+					shortName: custom,
+					isPlural,
+					possessive:
+						isPlural && /s$/i.test(custom) ? `${custom}'` : `${custom}'s`,
+					verbS: isPlural ? "" : "s",
+					pronounPossessive: isPlural ? "their" : "its",
+				};
+			}
+		}
+		if (desc) return desc;
 		const lead = leadCountry(sideIdx);
-		return lead ? nameOf(lead) : `Side ${String.fromCharCode(65 + sideIdx)}`;
+		const fallbackName = lead
+			? nameOf(lead)
+			: `Side ${String.fromCharCode(65 + sideIdx)}`;
+		return getSideDescriptor([{ id: lead, name: fallbackName }]);
+	}
+
+	function sideDisplayName(sideIdx) {
+		return sideDescriptor(sideIdx).name;
 	}
 
 	function leadCountry(sideIdx) {
@@ -217,7 +256,7 @@ export function createGeopolitics(runtime, hooks = {}) {
 		return best;
 	}
 
-	function neutralNeighbours(aggressorIds, combatants) {
+	function neutralNeighbors(aggressorIds, combatants) {
 		const adjacency = hooks.getAdjacency?.();
 		const found = new Set();
 		if (!adjacency) return [];
@@ -252,41 +291,44 @@ export function createGeopolitics(runtime, hooks = {}) {
 		hooks.lendLease?.({ side: victimSide, manpower, equipment, fuel });
 		lendLeaseCount++;
 		const victim = sideDisplayName(victimSide);
+		const aggressorDesc = sideDescriptor(aggressorSide);
+		const pressVerb = conjugateSideVerb(aggressorDesc, "presses", "press");
 		hooks.publish?.({
 			kind: "lend-lease",
 			image: "lend-lease",
 			major: lendLeaseCount === 1,
 			headline: `${nameOf(patron)} announces lend-lease to ${victim}`,
-			subhead: `${formatThousands(manpower)} volunteers, armour and fuel shipments head for the front as ${sideDisplayName(aggressorSide)} presses its offensive.`,
+			subhead: `${formatThousands(manpower)} volunteers, armor and fuel shipments head for the front as ${aggressorDesc.name} ${pressVerb} ${aggressorDesc.pronounPossessive} offensive.`,
 		});
 		return true;
 	}
 
 	function tryPact(victimSide, aggressorSide, combatants, aggressorIds) {
-		const neighbours = neutralNeighbours(aggressorIds, combatants);
+		const neighbors = neutralNeighbors(aggressorIds, combatants);
 		let a = 0;
 		let b = 0;
-		for (let i = 0; i < neighbours.length && !b; i++) {
-			for (let j = i + 1; j < neighbours.length; j++) {
-				if (!meta(neighbours[i])?.allies?.includes(neighbours[j])) {
-					a = neighbours[i];
-					b = neighbours[j];
+		for (let i = 0; i < neighbors.length && !b; i++) {
+			for (let j = i + 1; j < neighbors.length; j++) {
+				if (!meta(neighbors[i])?.allies?.includes(neighbors[j])) {
+					a = neighbors[i];
+					b = neighbors[j];
 					break;
 				}
 			}
 		}
-		if (!a && neighbours.length) {
-			a = neighbours[0];
+		if (!a && neighbors.length) {
+			a = neighbors[0];
 			b = leadCountry(victimSide);
 		}
 		if (!a || !b || !allyPair(a, b)) return false;
 		pacts++;
+		const aggressorDesc = sideDescriptor(aggressorSide);
 		hooks.publish?.({
 			kind: "pact",
 			image: "peace-treaty",
 			major: false,
 			headline: `${nameOf(a)} and ${nameOf(b)} sign a defensive pact`,
-			subhead: `Alarmed by ${sideDisplayName(aggressorSide)}'s advance, neighbours close ranks.`,
+			subhead: `Alarmed by ${aggressorDesc.possessive} advance, neighbors close ranks.`,
 		});
 		return true;
 	}
@@ -300,7 +342,7 @@ export function createGeopolitics(runtime, hooks = {}) {
 		if (hooks.interventionsEnabled && !hooks.interventionsEnabled()) {
 			return false;
 		}
-		const candidates = neutralNeighbours(aggressorIds, combatants).filter(
+		const candidates = neutralNeighbors(aggressorIds, combatants).filter(
 			(id) => popOf(id) >= 3_000_000,
 		);
 		if (!candidates.length) return false;
@@ -321,7 +363,7 @@ export function createGeopolitics(runtime, hooks = {}) {
 			image: "intervention",
 			major: true,
 			headline: `${nameOf(joiner)} declares war on ${sideDisplayName(aggressorSide)}`,
-			subhead: `${nameOf(joiner)} enters the war alongside ${sideDisplayName(victimSide)}. "We cannot stand idle while our neighbours fall," its government declares.`,
+			subhead: `${nameOf(joiner)} enters the war alongside ${sideDisplayName(victimSide)}. "We cannot stand idle while our neighbors fall," its government declares.`,
 		});
 		return true;
 	}

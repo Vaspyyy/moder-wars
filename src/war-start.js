@@ -134,6 +134,7 @@ export function createWarStart(runtime) {
 		formations,
 		date,
 		demographics = null,
+		readinessScale = 1,
 	) {
 		if (!formations || formations.length === 0) return 0;
 		const meta = runtime.countryMetadata[countryId - 1];
@@ -142,9 +143,11 @@ export function createWarStart(runtime) {
 			? demographics.getEffectiveRealPersonnel(countryId, date)
 			: getCountryForceProfile(meta, date).personnel?.value;
 		if (!(observed > 0)) return 0;
+		const scaledObserved =
+			observed * Math.max(0.05, Math.min(1, readinessScale));
 		const target = Math.max(
 			formations.length * MIN_REAL_FORMATION_PERSONNEL,
-			Math.round(observed),
+			Math.round(scaledObserved),
 		);
 		const descriptors = distributeFormationPersonnel(
 			target,
@@ -158,6 +161,29 @@ export function createWarStart(runtime) {
 			);
 		}
 		return target;
+	}
+
+	/** Pick an interior staging city weighted by capital status & sqrt(population). */
+	function pickWeightedGarrisonCity(friendlyCities) {
+		if (!friendlyCities || friendlyCities.length === 0) return null;
+		let totalWeight = 0;
+		for (let i = 0; i < friendlyCities.length; i++) {
+			const city = friendlyCities[i];
+			const w =
+				Math.sqrt(Math.max(40_000, city.pop || 40_000)) *
+				(city.isCapital ? 2.2 : 1.0);
+			totalWeight += w;
+		}
+		let r = Math.random() * totalWeight;
+		for (let i = 0; i < friendlyCities.length; i++) {
+			const city = friendlyCities[i];
+			const w =
+				Math.sqrt(Math.max(40_000, city.pop || 40_000)) *
+				(city.isCapital ? 2.2 : 1.0);
+			r -= w;
+			if (r <= 0) return city;
+		}
+		return friendlyCities[friendlyCities.length - 1];
 	}
 
 	async function startWar() {
@@ -185,6 +211,23 @@ export function createWarStart(runtime) {
 
 	async function _startWarInner() {
 		runtime.invalidateWarLifecycleTimers();
+		if (!runtime.isCustomTerrain) {
+			try {
+				const preloadCalls = [
+					runtime.preloadGeodata?.(),
+					runtime.preloadAdminRegions?.(),
+					runtime.adminRegionsLoader?.load?.(),
+					runtime.riverLinesLoader?.load?.(),
+				];
+				for (const pending of preloadCalls) {
+					if (pending && typeof pending.catch === "function") {
+						pending.catch(() => {});
+					}
+				}
+			} catch (_err) {
+				// Optional geodata preload is non-blocking
+			}
+		}
 		runtime.riverMask = runtime.isCustomTerrain
 			? null
 			: rasterizeRiverMask(await loadRiverLines(), {
@@ -228,7 +271,8 @@ export function createWarStart(runtime) {
 
 		runtime.resetOperationalAiRuntime();
 		document.body.classList.remove("conflict-active");
-		document.getElementById("war-desk").style.display = "none";
+		const warDeskResetEl = document.getElementById("war-desk");
+		if (warDeskResetEl) warDeskResetEl.style.display = "none";
 		runtime._warOverviewSides = [];
 		runtime._warOverviewLastUpdate = -Infinity;
 		runtime.resetSimulationOptimizationRuntime();
@@ -381,23 +425,36 @@ export function createWarStart(runtime) {
 			isHistoricalGateActive = true;
 		}
 
+		const bombsDisabledBySetting = runtime.enableBombsCheckbox
+			? !runtime.enableBombsCheckbox.checked
+			: Boolean(runtime.disableBombsCheckbox?.checked);
 		runtime.bombsDisabled =
-			runtime.disableBombsCheckbox.checked ||
+			bombsDisabledBySetting ||
 			!runtime.missilesEnabled ||
 			isHistoricalGateActive;
 
-		runtime.statusText.innerText = runtime.ffaMode
-			? "Free For All Active"
-			: "Global Conflict Active";
+		if (runtime.statusText) {
+			runtime.statusText.innerText =
+				runtime.getActiveConflictStatusTitle?.() ||
+				runtime.currentWar?.title ||
+				runtime.currentScenarioContext?.name ||
+				(runtime.ffaMode ? "Free-for-All Conflict" : "Modern Conflict");
+		}
 		runtime.recalculateAllBounds();
 		runtime.setupPanel.style.display = "none";
 		runtime.statsPanel.style.display = "block";
 		runtime.casualtyPanel.style.display = "flex";
-		runtime.resetBtn.style.display = "block";
+		if (runtime.resetBtn?.style) runtime.resetBtn.style.display = "block";
 		runtime.updateRestartVisibility();
 
 		// Final sync of mountain state before sim starts
-		runtime.mountainsEnabled = !runtime.setupDisableMountainsCheckbox.checked;
+		if (runtime.setupShowMountainsCheckbox) {
+			runtime.mountainsEnabled = Boolean(
+				runtime.setupShowMountainsCheckbox.checked,
+			);
+		} else if (runtime.setupDisableMountainsCheckbox) {
+			runtime.mountainsEnabled = !runtime.setupDisableMountainsCheckbox.checked;
+		}
 		document.getElementById("speed-controls").style.display = "flex";
 		runtime.godModeBtn.style.display = "block";
 		if (runtime.godModeActive) runtime.godBombBtn.style.display = "block";
@@ -694,9 +751,14 @@ export function createWarStart(runtime) {
 		// Efficient spawn based on pre-collected indices & annexed demographics
 		const spawnForceDataDate = getForceDataDate();
 		const effectiveDemographics = buildEffectiveDemographics();
+		// Start with ~35% of active military already deployed in peacetime garrisons & light
+		// border screens; the remaining ~65% stays in the ready mobilization reserve and streams
+		// out of interior cities over the first weeks/months of the war.
+		const INITIAL_READINESS_SHARE = 0.35;
+		const BORDER_SCREEN_SHARE = 0.15;
 		const targetSoldiersPerFlag = Math.max(
-			350,
-			Math.round(runtime.CONFIG.UNIT_TO_SOLDIER_RATIO * 1.4),
+			450,
+			Math.round(runtime.CONFIG.UNIT_TO_SOLDIER_RATIO * 1.6),
 		);
 
 		runtime.sides.forEach((side, sideIdx) => {
@@ -717,7 +779,8 @@ export function createWarStart(runtime) {
 				const areaDesiredCount = Math.floor(
 					theaterIndices.length *
 						runtime.CONFIG.UNIT_DENSITY_FACTOR *
-						densityScale,
+						densityScale *
+						INITIAL_READINESS_SHARE,
 				);
 				const meta = runtime.countryMetadata[c.id - 1];
 				const observedPersonnel = effectiveDemographics
@@ -735,22 +798,25 @@ export function createWarStart(runtime) {
 				}
 				const manpowerDesiredCount =
 					observedPersonnel > 0
-						? Math.round(observedPersonnel / targetSoldiersPerFlag)
+						? Math.round(
+								(observedPersonnel * INITIAL_READINESS_SHARE) /
+									targetSoldiersPerFlag,
+							)
 						: 0;
 				const standingFloor = Math.max(
 					runtime.AI_MOBILIZATION.INITIAL_SPAWN_MIN,
-					Math.floor((c.startingUnitsFloor || 4) * 1.25),
+					Math.floor((c.startingUnitsFloor || 3) * 0.9),
 				);
 				let desiredCount =
 					manpowerDesiredCount > 0
-						? Math.min(3500, Math.max(standingFloor, manpowerDesiredCount))
-						: Math.min(2500, Math.max(standingFloor, areaDesiredCount));
+						? Math.min(1400, Math.max(standingFloor, manpowerDesiredCount))
+						: Math.min(900, Math.max(standingFloor, areaDesiredCount));
 				if (fronts && fronts.length > 0) {
-					// Ensure major fronts have unbroken shoulder-to-shoulder coverage
+					// Light border-guard screen floor rather than an instant full wall on Day 0
 					const frontFloor = Math.min(
-						Math.max(standingFloor, Math.floor(fronts.length * 0.45)),
+						Math.max(standingFloor, Math.floor(fronts.length * 0.14)),
 						manpowerDesiredCount > 0
-							? Math.max(desiredCount, 48)
+							? Math.max(desiredCount, 12)
 							: desiredCount,
 					);
 					desiredCount = Math.max(desiredCount, frontFloor);
@@ -769,16 +835,14 @@ export function createWarStart(runtime) {
 					return cIdx !== -1 && runtime.landMask[cIdx] !== 0;
 				});
 
-				// Allocate ~78% of brigades evenly shoulder-to-shoulder along the entire front,
-				// keeping ~22% as operational depth around cities and rear staging areas.
+				// Deploy only a light peacetime border screen (~15%) near the frontier;
+				// the remaining ~85% starts in capitals, major cities & interior garrisons
+				// and visibly marches toward the front as war erupts.
 				const frontShare =
 					fronts && fronts.length > 0
-						? Math.round(
-								count *
-									Math.max(
-										0.75,
-										runtime.AI_MOBILIZATION.START_FROM_FRONT_CHANCE,
-									),
+						? Math.min(
+								count,
+								Math.max(1, Math.round(count * BORDER_SCREEN_SHARE)),
 							)
 						: 0;
 
@@ -787,7 +851,7 @@ export function createWarStart(runtime) {
 					let fData;
 
 					if (j < frontShare && fronts && fronts.length > 0) {
-						// Evenly strided across the ENTIRE frontline from end to end!
+						// Evenly spaced border-guard pickets pulled back behind the frontier
 						const fIdx = Math.min(
 							fronts.length - 1,
 							Math.floor(((j + 0.5) * fronts.length) / Math.max(1, frontShare)),
@@ -795,12 +859,9 @@ export function createWarStart(runtime) {
 						fData = fronts[fIdx];
 						fromFront = true;
 					} else {
-						// Rear operational reserve around friendly cities or interior territory
-						if (friendlyCities.length > 0) {
-							const pick =
-								friendlyCities[
-									Math.floor(Math.random() * friendlyCities.length)
-								];
+						// Standing garrisons staged at population-weighted cities & interior bases
+						if (friendlyCities.length > 0 && Math.random() < 0.84) {
+							const pick = pickWeightedGarrisonCity(friendlyCities);
 							const cIdx = runtime.getGridIndex(pick.lat, pick.lng);
 							fData = { idx: cIdx, vx: 0, vy: 0 };
 						} else {
@@ -812,12 +873,14 @@ export function createWarStart(runtime) {
 						}
 					}
 
-					// Spread units widely along the frontline, distributing evenly
+					// Scatter softly around garrison cities / pull border pickets slightly inland
 					const py = Math.floor(fData.idx / runtime.gridWidth);
 					const px = fData.idx % runtime.gridWidth;
 
-					const jitterRange = runtime.CONFIG.GRID_RES * 1.5;
-					const pushBack = fromFront ? runtime.CONFIG.GRID_RES * 0.6 : 0;
+					const jitterRange = fromFront
+						? runtime.CONFIG.GRID_RES * 1.2
+						: runtime.CONFIG.GRID_RES * 2.4;
+					const pushBack = fromFront ? runtime.CONFIG.GRID_RES * 1.4 : 0;
 
 					let lat =
 						py * runtime.CONFIG.GRID_RES -
@@ -875,11 +938,23 @@ export function createWarStart(runtime) {
 		runtime.sides.forEach((side, sideIdx) => {
 			for (const c of side) {
 				if (!c) continue;
-				sideRealForcePersonnel[sideIdx] += applyRealForcePersonnel(
+				const meta = runtime.countryMetadata[c.id - 1];
+				const fullObserved = effectiveDemographics
+					? effectiveDemographics.getEffectiveRealPersonnel(c.id, forceDataDate)
+					: meta
+						? getCountryForceProfile(meta, forceDataDate).personnel?.value || 0
+						: 0;
+				const deployed = applyRealForcePersonnel(
 					c.id,
 					startFormationsByCountry.get(c.id),
 					forceDataDate,
 					effectiveDemographics,
+					INITIAL_READINESS_SHARE,
+				);
+				// Keep the remaining un-deployed active military in the side's ready reserve pool
+				sideRealForcePersonnel[sideIdx] += Math.max(
+					deployed,
+					Math.round(fullObserved || 0),
 				);
 			}
 		});
@@ -926,8 +1001,8 @@ export function createWarStart(runtime) {
 				);
 				if (strongUnits.length === 0) continue;
 
-				// Up to ~20% of this country's units are available for cross‑deployment (min 2)
-				const poolSize = Math.max(2, Math.floor(strongUnits.length * 0.2));
+				// Small forward allied battlegroup (~8%); main reinforcements march in from home hubs
+				const poolSize = Math.max(1, Math.floor(strongUnits.length * 0.08));
 
 				for (let j = i + 1; j < sorted.length; j++) {
 					const weak = sorted[j];
@@ -1068,7 +1143,8 @@ export function createWarStart(runtime) {
 					}
 				}
 			}
-			populationPool = Math.round(populationPool * 0.01);
+			// Wartime mobilization reserve pool = 2.5% of population (+ un-deployed active forces)
+			populationPool = Math.round(populationPool * 0.025);
 			// If no population data, fall back to territory-based calculation
 			if (populationPool === 0) {
 				populationPool =
@@ -1128,10 +1204,10 @@ export function createWarStart(runtime) {
 		}
 
 		// Automatically join all vassals of countries starting the war if not disabled
-		if (
-			!runtime.disablePuppetsCheckbox.checked &&
-			!runtime._benchmarkSuppressAutomaticPuppets
-		) {
+		const puppetsEnabled = runtime.enablePuppetsCheckbox
+			? runtime.enablePuppetsCheckbox.checked
+			: !runtime.disablePuppetsCheckbox?.checked;
+		if (puppetsEnabled && !runtime._benchmarkSuppressAutomaticPuppets) {
 			runtime.sides.forEach((side, sIdx) => {
 				if (!side) return;
 				const initialVassals = [];
@@ -1166,7 +1242,8 @@ export function createWarStart(runtime) {
 					color: country.color,
 				})),
 			}));
-			document.getElementById("war-desk").style.display = "block";
+			const warDeskEl = document.getElementById("war-desk");
+			if (warDeskEl) warDeskEl.style.display = "flex";
 			document.body.classList.add("conflict-active");
 			runtime.updateWarOverview(true);
 		}
@@ -1334,13 +1411,22 @@ export function createWarStart(runtime) {
 				)
 			: 0;
 
+		const joinerCities = runtime.cities.filter((city) => {
+			if (!city.ownerId || city.ownerId !== countryId) return false;
+			const cIdx = runtime.getGridIndex(city.lat, city.lng);
+			return cIdx !== -1 && runtime.landMask[cIdx] !== 0;
+		});
 		const activatedFormations = [];
 		for (let j = 0; j < count; j++) {
 			let fData;
 			let fromFront = false;
-			if (frontlines.length > 0 && Math.random() < 0.95) {
+			if (frontlines.length > 0 && Math.random() < 0.2) {
 				fData = frontlines[Math.floor(Math.random() * frontlines.length)];
 				fromFront = true;
+			} else if (joinerCities.length > 0 && Math.random() < 0.82) {
+				const pick = pickWeightedGarrisonCity(joinerCities);
+				const cIdx = runtime.getGridIndex(pick.lat, pick.lng);
+				fData = { idx: cIdx, vx: 0, vy: 0 };
 			} else {
 				const idx =
 					theaterIndices[Math.floor(Math.random() * theaterIndices.length)];
@@ -1350,8 +1436,8 @@ export function createWarStart(runtime) {
 			const y = Math.floor(fData.idx / runtime.gridWidth);
 			const x = fData.idx % runtime.gridWidth;
 
-			// Use pushback logic consistent with startWar for clean frontline deployment
-			const pushBack = fromFront ? runtime.CONFIG.GRID_RES * 0.45 : 0;
+			// Pull border pickets slightly behind the frontier instead of spawning on the exact pixel
+			const pushBack = fromFront ? runtime.CONFIG.GRID_RES * 1.2 : 0;
 
 			const spawnIdx = fData.idx;
 			const isMountainCell =
@@ -1411,6 +1497,50 @@ export function createWarStart(runtime) {
 		}
 		runtime.recalculateAllBounds();
 		runtime.reconcileOperationalAiLifecycle("country-activated");
+
+		const overviewMember = meta
+			? {
+					...country,
+					id: countryId,
+					name: country.name || meta.name,
+					color: country.color || meta.color,
+				}
+			: country;
+		if (typeof runtime.syncWarOverviewSideMember === "function") {
+			runtime.syncWarOverviewSideMember(overviewMember, sideIdx);
+		} else if (
+			runtime.gameMode === "CONQUEST" &&
+			Array.isArray(runtime._warOverviewSides) &&
+			runtime._warOverviewSides.length > 0
+		) {
+			const sideUid = runtime.sideUids?.[sideIdx];
+			let sideEntry =
+				(sideUid &&
+					runtime._warOverviewSides.find((entry) => entry?.uid === sideUid)) ||
+				runtime._warOverviewSides[sideIdx];
+			if (!sideEntry) {
+				sideEntry = {
+					uid: sideUid,
+					name: runtime.getSideDisplayName?.(sideIdx) || overviewMember.name,
+					color: runtime.sideColors?.[sideIdx] || overviewMember.color,
+					countries: [],
+				};
+				runtime._warOverviewSides[sideIdx] = sideEntry;
+			}
+			if (!Array.isArray(sideEntry.countries)) sideEntry.countries = [];
+			if (!sideEntry.countries.some((c) => c?.id === countryId)) {
+				sideEntry.countries.push({
+					id: countryId,
+					name: overviewMember.name,
+					color: overviewMember.color,
+				});
+			}
+			const updatedName = runtime.getSideDisplayName?.(sideIdx);
+			if (updatedName) sideEntry.name = updatedName;
+		}
+		if (runtime._warOverviewSides?.length > 0) {
+			runtime.updateWarOverview?.(true);
+		}
 	}
 	return {
 		startWar,

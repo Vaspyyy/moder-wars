@@ -44,6 +44,9 @@ const checks = [
 	"surrender",
 	"ui-modernization",
 	"flags",
+	"format-and-grammar",
+	"hud-chrome",
+	"map-labels-and-units",
 ];
 // Smokes run elsewhere: this runner, module-graph (below, needs a flag) and
 // build-output (needs dist/, run by `npm run check` after the build).

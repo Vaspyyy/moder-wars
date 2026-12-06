@@ -28,7 +28,7 @@ export function buffButtonContent(label, hiddenLabel = null) {
 		children.push(
 			el("div", {
 				className: "inspect-hidden-buff",
-				text: `INVISIBLE BUFF: ${hiddenLabel}`,
+				text: `HIDDEN MODIFIER: ${hiddenLabel}`,
 			}),
 		);
 	}

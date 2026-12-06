@@ -11,6 +11,7 @@
  *   Pass 3: Single instanced draw call for battles, explosions, cities & missiles.
  */
 
+import { shouldShowCitySquare } from "./city-visibility.js";
 import { FlagAtlas, MAX_COUNTRIES } from "./flag-atlas.ts";
 import type { MapCamera } from "./map-camera.ts";
 
@@ -34,7 +35,7 @@ function must<T>(value: T | null, label: string): T {
 	return value;
 }
 
-const PALETTE_HEIGHT = 4; // row 0: base color, row 1: occupied/side color, row 2: bounds, row 3: selection/flags
+const PALETTE_HEIGHT = 5; // row 0: base, row 1: occupied/side, row 2: bounds, row 3: selection/flags, row 4: puppet overlord color
 
 const MAP_VERT = `#version 300 es
 precision highp float;
@@ -137,7 +138,9 @@ CellData fetchCell(ivec2 p, ivec2 gsize, bool wraps) {
 
 int cellKey(CellData c) {
 	if (c.land == 0) return -1;
-	return c.owner * 4 + (c.occupied ? 1 : 0);
+	// Group solely by military owner so a nation's core territory and its own
+	// adjacent occupied cells merge weight along the frontline (no pinched arches).
+	return c.owner;
 }
 
 // Smooth 2x2 bilinear dominance sampling: eliminates pixelated staircases at every zoom!
@@ -164,8 +167,76 @@ CellData sampleSmoothCell(vec2 gc, ivec2 gsize, bool wraps, out float smoothMtn,
 	int k01 = cellKey(c01);
 	int k11 = cellKey(c11);
 
+	float w00 = (1.0 - f.x) * (1.0 - f.y);
+	float w10 = f.x * (1.0 - f.y);
+	float w01 = (1.0 - f.x) * f.y;
+	float w11 = f.x * f.y;
+
 	if (k00 == k10 && k00 == k01 && k00 == k11) {
+		if (c00.occupied != c10.occupied || c00.occupied != c01.occupied || c00.occupied != c11.occupied) {
+			float occW =
+				(c00.occupied ? w00 : 0.0) +
+				(c10.occupied ? w10 : 0.0) +
+				(c01.occupied ? w01 : 0.0) +
+				(c11.occupied ? w11 : 0.0);
+			c00.occupied = occW >= 0.5;
+		}
 		return c00;
+	}
+
+	float s00 = w00 + (k10 == k00 ? w10 : 0.0) + (k01 == k00 ? w01 : 0.0) + (k11 == k00 ? w11 : 0.0);
+	float s10 = w10 + (k00 == k10 ? w00 : 0.0) + (k01 == k10 ? w01 : 0.0) + (k11 == k10 ? w11 : 0.0);
+	float s01 = w01 + (k00 == k01 ? w00 : 0.0) + (k10 == k01 ? w10 : 0.0) + (k11 == k01 ? w11 : 0.0);
+	float s11 = w11 + (k00 == k11 ? w00 : 0.0) + (k10 == k11 ? w10 : 0.0) + (k01 == k11 ? w01 : 0.0);
+
+	// Break diagonal 2x2 checkerboard saddle pinches cleanly instead of forming X-bowties.
+	if (k00 == k11 && k10 == k01 && k00 != k10 && k00 > 0 && k10 > 0) {
+		if (k00 > k10) {
+			s00 += 0.14;
+			s11 += 0.14;
+		} else {
+			s10 += 0.14;
+			s01 += 0.14;
+		}
+	}
+
+	CellData best = c00;
+	int bestK = k00;
+	float bestS = s00;
+	if (s10 > bestS) { best = c10; bestK = k10; bestS = s10; }
+	if (s01 > bestS) { best = c01; bestK = k01; bestS = s01; }
+	if (s11 > bestS) { best = c11; bestK = k11; }
+
+	// Compute smooth occupied flag strictly among corners matching the winning owner.
+	if (best.land > 0) {
+		float occW = 0.0;
+		float ownW = 0.0;
+		if (k00 == bestK) { ownW += w00; if (c00.occupied) occW += w00; }
+		if (k10 == bestK) { ownW += w10; if (c10.occupied) occW += w10; }
+		if (k01 == bestK) { ownW += w01; if (c01.occupied) occW += w01; }
+		if (k11 == bestK) { ownW += w11; if (c11.occupied) occW += w11; }
+		best.occupied = occW > ownW * 0.5;
+	}
+	return best;
+}
+
+// Fast smooth owner/land/side lookup so border rims & frontline ribbons hug the exact smooth curve.
+ivec3 sampleSmoothMeta(vec2 gc, ivec2 gsize, bool wraps) {
+	vec2 shifted = gc - 0.5;
+	ivec2 p0 = ivec2(floor(shifted));
+	vec2 f = fract(shifted);
+
+	CellData c00 = fetchCell(p0, gsize, wraps);
+	CellData c10 = fetchCell(p0 + ivec2(1, 0), gsize, wraps);
+	CellData c01 = fetchCell(p0 + ivec2(0, 1), gsize, wraps);
+	CellData c11 = fetchCell(p0 + ivec2(1, 1), gsize, wraps);
+
+	int k00 = cellKey(c00);
+	int k10 = cellKey(c10);
+	int k01 = cellKey(c01);
+	int k11 = cellKey(c11);
+	if (k00 == k10 && k00 == k01 && k00 == k11) {
+		return ivec3(c00.owner, c00.land, c00.side);
 	}
 
 	float w00 = (1.0 - f.x) * (1.0 - f.y);
@@ -178,12 +249,22 @@ CellData sampleSmoothCell(vec2 gc, ivec2 gsize, bool wraps, out float smoothMtn,
 	float s01 = w01 + (k00 == k01 ? w00 : 0.0) + (k10 == k01 ? w10 : 0.0) + (k11 == k01 ? w11 : 0.0);
 	float s11 = w11 + (k00 == k11 ? w00 : 0.0) + (k10 == k11 ? w10 : 0.0) + (k01 == k11 ? w01 : 0.0);
 
+	if (k00 == k11 && k10 == k01 && k00 != k10 && k00 > 0 && k10 > 0) {
+		if (k00 > k10) {
+			s00 += 0.14;
+			s11 += 0.14;
+		} else {
+			s10 += 0.14;
+			s01 += 0.14;
+		}
+	}
+
 	CellData best = c00;
 	float bestS = s00;
 	if (s10 > bestS) { best = c10; bestS = s10; }
 	if (s01 > bestS) { best = c01; bestS = s01; }
 	if (s11 > bestS) { best = c11; }
-	return best;
+	return ivec3(best.owner, best.land, best.side);
 }
 
 // Fast 1-tap owner/land lookup for soft multi-ring inner-border & coastal glow
@@ -349,20 +430,25 @@ void main() {
 	float contourLine = 1.0 - smoothstep(0.0, 0.06, abs(fract(contourElev) - 0.5));
 	terrainBase *= (1.0 - contourLine * 0.065);
 
-	// HOI4 / Victoria 3 signature: inner-border painted color band + hostile frontline ribbon
+	// HOI4 / Victoria 3 signature: inner-border painted color band + smooth frontline ribbon
 	float innerRim = 0.0;
 	float hostileRibbon = 0.0;
 	for (int k = 0; k < 8; k++) {
 		float ang = float(k) * 0.78539816;
 		vec2 dir = vec2(cos(ang), sin(ang));
-		vec2 o1 = dir.x * dgcX * 3.2 + dir.y * dgcY * 3.2;
-		vec2 o2 = dir.x * dgcX * 9.5 + dir.y * dgcY * 9.5;
-		CellData n1 = sampleFast(gc + o1, gsize, wraps);
-		CellData n2 = sampleFast(gc + o2, gsize, wraps);
-		if (n1.land == 0 || n1.owner != c.owner) innerRim += 0.16;
-		if (n2.land == 0 || n2.owner != c.owner) innerRim += 0.07;
-		if (isWar && c.side >= 0) {
-			if (n1.side >= 0 && n1.side != c.side) hostileRibbon += 0.22;
+		vec2 o1 = dir.x * dgcX * 2.6 + dir.y * dgcY * 2.6;
+		ivec3 n1 = sampleSmoothMeta(gc + o1, gsize, wraps);
+		if (n1.y == 0 || n1.x != c.owner) innerRim += 0.15;
+		if (isWar && c.side >= 0 && n1.z >= 0 && n1.z != c.side) {
+			hostileRibbon += 0.22;
+		}
+		if ((k & 1) == 0) {
+			vec2 o2 = dir.x * dgcX * 6.8 + dir.y * dgcY * 6.8;
+			ivec3 n2 = sampleSmoothMeta(gc + o2, gsize, wraps);
+			if (n2.y == 0 || n2.x != c.owner) innerRim += 0.13;
+			if (isWar && c.side >= 0 && n2.z >= 0 && n2.z != c.side) {
+				hostileRibbon += 0.08;
+			}
 		}
 	}
 	innerRim = clamp(innerRim, 0.0, 1.0);
@@ -399,15 +485,19 @@ void main() {
 			col = mix(col, nationCol * 1.18, innerRim * 0.38);
 		}
 
-		// HOI4 diagonal occupation hatching
+		// Refined HOI4 / Victoria 3 occupation shading: subtle fine diagonal hatching
+		// over muted occupier tint so terrain, labels & division counters stay crisp.
 		if (isWar && c.occupied) {
 			vec3 sideAccent = (c.side >= 0 && c.side < 8)
 				? texelFetch(u_paletteTex, ivec2(2040 + c.side, 1), 0).rgb
 				: occP.rgb;
-			vec3 stripeCol = mix(occP.rgb, sideAccent, 0.45);
-			float diag = mod(gl_FragCoord.x + gl_FragCoord.y, 11.0);
-			float stripe = smoothstep(2.0, 3.0, diag) * (1.0 - smoothstep(5.8, 6.8, diag));
-			col = mix(col * 0.62, stripeCol * 1.06, stripe * 0.78);
+			vec3 occTint = mix(col * 0.88, sideAccent, 0.18);
+			float diag = mod(gl_FragCoord.x + gl_FragCoord.y, 10.0);
+			float lightLine = smoothstep(0.0, 0.9, diag) * (1.0 - smoothstep(1.5, 2.4, diag));
+			float darkLine = smoothstep(4.6, 5.4, diag) * (1.0 - smoothstep(6.0, 6.8, diag));
+			vec3 hatchHi = mix(occP.rgb, sideAccent, 0.42);
+			col = mix(occTint, hatchHi, lightLine * 0.28);
+			col *= (1.0 - darkLine * 0.16);
 		}
 
 		// Warm burnished-gold capture pulse
@@ -523,6 +613,17 @@ void main() {
 				col = mix(terrainBase, vec3(0.22, 0.23, 0.22), 0.65);
 			}
 		}
+		// Puppet visual identity: diagonal overlord-tinted dashed hatch in Diplomacy mode
+		if (c.owner > 0 && c.owner < 2048) {
+			vec4 puppetP = texelFetch(u_paletteTex, ivec2(c.owner, 4), 0);
+			if (puppetP.a > 0.5) {
+				float pDiag = mod(gl_FragCoord.x - gl_FragCoord.y, 14.0);
+				float pStripe = smoothstep(1.5, 2.5, pDiag) * (1.0 - smoothstep(6.2, 7.2, pDiag));
+				float pDash = step(4.0, mod(gl_FragCoord.x + gl_FragCoord.y, 16.0));
+				vec3 hatchCol = mix(puppetP.rgb, vec3(0.96, 0.88, 0.64), 0.32);
+				col = mix(col * 0.72, hatchCol, pStripe * (0.58 + 0.32 * pDash));
+			}
+		}
 	}
 
 	// Living atmospheric pass: seasonal snowline, drifting cloud shadows, optional day/night terminator
@@ -534,7 +635,7 @@ void main() {
 	// HOI4 Dual-Color Frontline Ribbon hugging each side of the active front!
 	if (isWar && hostileRibbon > 0.02 && c.side >= 0 && c.side < 8) {
 		vec3 sideCol = texelFetch(u_paletteTex, ivec2(2040 + c.side, 1), 0).rgb;
-		col = mix(col, mix(sideCol, vec3(1.0, 0.92, 0.72), 0.18), hostileRibbon * 0.72);
+		col = mix(col, mix(sideCol, vec3(0.98, 0.92, 0.78), 0.14), hostileRibbon * 0.46);
 	}
 
 	// Crisp engraved coastlines, national borders & war frontline core
@@ -637,8 +738,8 @@ void main() {
 
 	// Zoom-adaptive HOI4 counter sizing: sleek miniature flags along continental fronts
 	// when zoomed out, expanding smoothly to full readable NATO brigade counters up close.
-	float zoomScale = clamp(pow(1.24, u_camera.w - 3.2), 0.50, 2.20);
-	vec2 size = vec2(12.6, 8.5) * zoomScale;
+	float zoomScale = clamp(pow(1.24, u_camera.w - 3.2), 0.50, 2.35);
+	vec2 size = vec2(14.0, 9.6) * zoomScale;
 
 	vec2 px = center + a_corner * size;
 	vec2 ndc = vec2((px.x / u_viewport.x) * 2.0 - 1.0, 1.0 - (px.y / u_viewport.y) * 2.0);
@@ -714,81 +815,99 @@ void main() {
 
 	vec2 c = vec2(p.x / 0.91, p.y / 0.89);
 
-	// 3D beveled machined steel & brass outer casing
+	// Outer crisp dark hairline so counters separate cleanly from any map color
 	float bx = min(c.x, 1.0 - c.x);
 	float by = min(c.y, 1.0 - c.y);
-	if (bx < 0.055 || by < 0.08) {
-		bool topLeftBevel = (c.x < 0.055 || c.y < 0.08);
-		vec3 baseEdge = encircled
-			? vec3(0.95, 0.22, 0.18)
-			: (inBattle
-				? vec3(0.95, 0.65, 0.22)
-				: (boosted || kind == 1
-					? vec3(0.74, 0.58, 0.28)
-					: vec3(0.22, 0.24, 0.27)));
-		vec3 col = topLeftBevel ? baseEdge * 1.35 : baseEdge * 0.42;
-		outColor = vec4(col, 0.98);
+	if (bx < 0.032 || by < 0.048) {
+		outColor = vec4(0.04, 0.05, 0.06, 0.98);
 		return;
 	}
 
-	// Left faction crest vertical bar with metallic highlight
-	if (c.x < 0.13) {
-		float sheen = mix(1.12, 0.80, c.y);
-		outColor = vec4(v_sideColor.rgb * sheen, 1.0);
+	// Side-colored beveled frame (crimson on encirclement, warm gold when in active battle)
+	if (bx < 0.072 || by < 0.105) {
+		bool topLeftBevel = (c.x < 0.072 || c.y < 0.105);
+		vec3 baseEdge = encircled
+			? vec3(0.96, 0.20, 0.16)
+			: (inBattle
+				? vec3(0.96, 0.72, 0.24)
+				: (boosted
+					? mix(v_sideColor.rgb, vec3(0.92, 0.76, 0.34), 0.45)
+					: mix(v_sideColor.rgb, vec3(0.18, 0.20, 0.24), 0.18)));
+		vec3 col = topLeftBevel ? min(vec3(1.0), baseEdge * 1.24) : baseEdge * 0.56;
+		outColor = vec4(col, 0.99);
+		return;
+	}
+
+	// Bold left faction crest stripe for instant side identification
+	if (c.x < 0.155) {
+		float sheen = mix(1.16, 0.78, c.y);
+		outColor = vec4(min(vec3(1.0), v_sideColor.rgb * sheen), 1.0);
+		return;
+	}
+
+	// Crisp divider between faction stripe and flag
+	if (c.x < 0.175) {
+		outColor = vec4(0.05, 0.06, 0.07, 1.0);
 		return;
 	}
 
 	// HOI4 Dual Micro-Bars at bottom: Real Green Organization (top) + Amber Strength (bottom)
-	if (c.y > 0.74) {
-		float barX = (c.x - 0.13) / 0.815;
+	if (c.y > 0.73) {
+		float barX = (c.x - 0.175) / 0.753;
 		float strFill = clamp(v_str * 0.78, 0.12, 1.0);
 		float orgFill = clamp(v_org, 0.04, 1.0);
-		if (c.y < 0.82) {
+		if (c.y < 0.805) {
 			// Real HOI4 Organization bar (emerald -> yellow -> crimson when collapsing)
 			vec3 orgCol = orgFill > 0.55
-				? vec3(0.36, 0.78, 0.38)
-				: (orgFill > 0.28 ? vec3(0.86, 0.76, 0.26) : vec3(0.90, 0.26, 0.22));
-			outColor = vec4(barX <= orgFill ? orgCol : vec3(0.08, 0.10, 0.11), 1.0);
-		} else if (c.y < 0.85) {
-			outColor = vec4(0.05, 0.06, 0.07, 1.0);
+				? vec3(0.36, 0.80, 0.40)
+				: (orgFill > 0.28 ? vec3(0.88, 0.78, 0.26) : vec3(0.92, 0.26, 0.22));
+			outColor = vec4(barX <= orgFill ? orgCol : vec3(0.07, 0.09, 0.10), 1.0);
+		} else if (c.y < 0.835) {
+			outColor = vec4(0.04, 0.05, 0.06, 1.0);
 		} else {
 			// HOI4 Amber/Orange Strength bar
-			outColor = vec4(barX <= strFill ? vec3(0.88, 0.64, 0.22) : vec3(0.08, 0.10, 0.11), 1.0);
+			outColor = vec4(barX <= strFill ? vec3(0.90, 0.66, 0.22) : vec3(0.07, 0.09, 0.10), 1.0);
 		}
 		return;
 	}
 
 	// Encircled red hazard notch in top-right
-	if (encircled && c.x > 0.76 && c.y < 0.35) {
-		outColor = vec4(0.92, 0.18, 0.16, 1.0);
+	if (encircled && c.x > 0.77 && c.y < 0.34) {
+		outColor = vec4(0.96, 0.18, 0.16, 1.0);
 		return;
 	}
 
-	// National flag inset (0.13 .. 0.66)
-	if (c.x < 0.66) {
+	// National flag inset (0.175 .. 0.575)
+	if (c.x < 0.575) {
 		if (v_flagRect.z > 0.0) {
-			vec2 fuv = vec2((c.x - 0.13) / 0.53, (c.y - 0.08) / 0.66);
+			vec2 fuv = vec2((c.x - 0.175) / 0.40, (c.y - 0.105) / 0.625);
 			vec2 uv = v_flagRect.xy + clamp(fuv, 0.0, 1.0) * v_flagRect.zw;
 			vec4 fc = texture(u_flagAtlas, uv);
-			// Subtle glossy enamel shading over flag
-			float gloss = mix(1.06, 0.88, fuv.y);
+			float gloss = mix(1.05, 0.88, fuv.y);
 			outColor = vec4(fc.rgb * gloss, 1.0);
 		} else {
-			outColor = vec4(mix(v_sideColor.rgb, vec3(0.16, 0.19, 0.22), 0.3), 1.0);
+			outColor = vec4(mix(v_sideColor.rgb, vec3(0.16, 0.19, 0.22), 0.25), 1.0);
 		}
 		return;
 	}
 
-	// Right recessed gunmetal NATO Combined-Arms plate (Infantry X, Armor Oval, Artillery Dot, Amphibious Anchor)
-	vec2 boxUv = vec2((c.x - 0.66) / 0.285, (c.y - 0.08) / 0.66);
-	vec3 plate = mix(vec3(0.13, 0.15, 0.18), vec3(0.08, 0.10, 0.12), boxUv.y);
+	// Crisp divider between flag and NATO plate
+	if (c.x < 0.595) {
+		outColor = vec4(0.05, 0.06, 0.07, 1.0);
+		return;
+	}
+
+	// Right faction-tinted NATO Combined-Arms plate (lift saturation so muted countries pop!)
+	vec2 boxUv = vec2((c.x - 0.595) / 0.333, (c.y - 0.105) / 0.625);
+	float sideLuma = dot(v_sideColor.rgb, vec3(0.299, 0.587, 0.114));
+	vec3 vividSide = clamp(mix(vec3(sideLuma), v_sideColor.rgb, 1.48), 0.0, 1.0);
+	vec3 plateBase = mix(vividSide * 0.68, vec3(0.07, 0.09, 0.12), 0.18);
+	vec3 plate = plateBase * mix(1.18, 0.74, boxUv.y);
 	vec3 symCol = inBattle
-		? vec3(0.98, 0.78, 0.34)
+		? vec3(1.0, 0.88, 0.44)
 		: (kind == 1
-			? vec3(0.94, 0.80, 0.44)
-			: (kind == 2
-				? vec3(0.92, 0.68, 0.46)
-				: (kind == 3 ? vec3(0.62, 0.86, 0.96) : vec3(0.86, 0.82, 0.74))));
+			? vec3(0.99, 0.90, 0.58)
+			: vec3(0.98, 0.96, 0.91));
 	bool drawSym = false;
 	if (kind == 1) {
 		// NATO Armor: elongated track oval
@@ -991,6 +1110,17 @@ function parseColorRgba(color: string): [number, number, number, number] {
 	];
 }
 
+export interface UnitStackBadge {
+	prevLat: number;
+	prevLng: number;
+	lat: number;
+	lng: number;
+	side: number;
+	countryId: number;
+	count: number;
+	strengthSum: number;
+}
+
 export interface WebGLMapOptions {
 	isWar: boolean;
 	flagView: boolean;
@@ -1043,6 +1173,15 @@ export class WebGLMapRenderer {
 
 	private unitCount = 0;
 	private unitCapacityFloats = 0;
+	private rawPackedUnits = new Float32Array(0);
+	private rawUnitFloats = 0;
+	private clusteredUnitsScratch = new Float32Array(0);
+	private clusteredUnitsU32 = new Uint32Array(0);
+	private unitStackBadges: UnitStackBadge[] = [];
+	private lastClusterZoomBucket = Number.NaN;
+	private unitsNeedUpload = false;
+	private diplomacyOverlords: Map<number, number> | null = null;
+	private lastCountryMetaById = new Map<number, { rgba?: number[] }>();
 	private fxCount = 0;
 	private fxCapacityFloats = 0;
 	private fxScratch = new Float32Array(4096 * 4);
@@ -1264,6 +1403,53 @@ export class WebGLMapRenderer {
 		this.gl.viewport(0, 0, pw, ph);
 	}
 
+	/** Set or clear explicit diplomacy puppet -> overlord overrides for Diplomacy map mode. */
+	setDiplomacyOverlay(
+		overlordByCountry:
+			| Map<number, number>
+			| Record<number, number>
+			| null
+			| undefined,
+	) {
+		if (!overlordByCountry) {
+			this.diplomacyOverlords = null;
+		} else if (overlordByCountry instanceof Map) {
+			this.diplomacyOverlords = new Map(overlordByCountry);
+		} else {
+			const next = new Map<number, number>();
+			for (const [k, v] of Object.entries(overlordByCountry)) {
+				const cid = Number(k);
+				const oid = Number(v);
+				if (cid > 0 && oid > 0) next.set(cid, oid);
+			}
+			this.diplomacyOverlords = next;
+		}
+		if (this.lastCountryMetaById.size > 0) {
+			const row4Off = MAX_COUNTRIES * 16;
+			this.paletteData.fill(0, row4Off, row4Off + MAX_COUNTRIES * 4);
+			for (const [id] of this.lastCountryMetaById) {
+				if (id <= 0 || id >= MAX_COUNTRIES) continue;
+				const oid = this.diplomacyOverlords?.get(id) || 0;
+				if (oid > 0) {
+					const ov = this.lastCountryMetaById.get(oid);
+					const ovRgba = ov?.rgba || [180, 180, 180, 1];
+					const [oar, oag, oab] = atlasColor(ovRgba[0], ovRgba[1], ovRgba[2]);
+					const o4 = row4Off + id * 4;
+					this.paletteData[o4] = oar;
+					this.paletteData[o4 + 1] = oag;
+					this.paletteData[o4 + 2] = oab;
+					this.paletteData[o4 + 3] = 255;
+				}
+			}
+			this.paletteDirty = true;
+		}
+	}
+
+	/** Return active puppet overlord ID recorded in Diplomacy overlay, if any. */
+	getPuppetOverlord(countryId: number): number {
+		return this.diplomacyOverlords?.get(countryId) || 0;
+	}
+
 	/** Upload full country palette, alliance colors, side colors, and bounds. */
 	updatePalette(
 		countryMetadata: Array<{
@@ -1284,9 +1470,17 @@ export class WebGLMapRenderer {
 		const row1Off = MAX_COUNTRIES * 4;
 		const row2Off = MAX_COUNTRIES * 8;
 		const row3Off = MAX_COUNTRIES * 12;
+		const row4Off = MAX_COUNTRIES * 16;
 
-		// Clear selection row
+		// Clear selection and puppet rows
 		data.fill(0, row3Off, row3Off + MAX_COUNTRIES * 4);
+		data.fill(0, row4Off, row4Off + MAX_COUNTRIES * 4);
+		this.lastCountryMetaById.clear();
+		for (const meta of countryMetadata) {
+			if (meta?.id && meta.id > 0 && meta.id < MAX_COUNTRIES) {
+				this.lastCountryMetaById.set(meta.id, meta);
+			}
+		}
 
 		// Store side colors at indices 2040..2047 in row 1
 		for (let s = 0; s < Math.min(8, sideColors.length); s++) {
@@ -1313,12 +1507,16 @@ export class WebGLMapRenderer {
 		for (const meta of countryMetadata) {
 			if (!meta?.id || meta.id <= 0 || meta.id >= MAX_COUNTRIES) continue;
 			const id = meta.id;
+			const effectiveOverlordId =
+				meta.overlordId || this.diplomacyOverlords?.get(id) || 0;
 			let rgba = meta.rgba || [150, 150, 150, 1];
 			if (allianceViewEnabled && allianceKeyById && allianceColorByRoot) {
 				const root = allianceKeyById[id] || id;
 				rgba = allianceColorByRoot[root] || rgba;
-			} else if (meta.overlordId) {
-				const ov = countryMetadata[meta.overlordId - 1];
+			} else if (effectiveOverlordId) {
+				const ov =
+					this.lastCountryMetaById.get(effectiveOverlordId) ||
+					countryMetadata[effectiveOverlordId - 1];
 				if (ov?.rgba) {
 					rgba = [
 						Math.round(ov.rgba[0] * 0.75 + rgba[0] * 0.25),
@@ -1327,6 +1525,19 @@ export class WebGLMapRenderer {
 						1,
 					];
 				}
+			}
+
+			if (effectiveOverlordId > 0) {
+				const ov =
+					this.lastCountryMetaById.get(effectiveOverlordId) ||
+					countryMetadata[effectiveOverlordId - 1];
+				const ovRgba = ov?.rgba || [180, 180, 180, 1];
+				const [oar, oag, oab] = atlasColor(ovRgba[0], ovRgba[1], ovRgba[2]);
+				const o4 = row4Off + id * 4;
+				data[o4] = oar;
+				data[o4 + 1] = oag;
+				data[o4 + 2] = oab;
+				data[o4 + 3] = 255;
 			}
 			const [ar, ag, ab] = atlasColor(rgba[0], rgba[1], rgba[2]);
 			const o0 = id * 4;
@@ -1668,22 +1879,217 @@ export class WebGLMapRenderer {
 		}
 	}
 
-	/** Upload packed WASM unit instance buffer (6 floats/unit) directly to GPU. */
+	private static getClusterZoomBucket(zoom: number): number {
+		if (!Number.isFinite(zoom) || zoom >= 6.5) return -1;
+		return Math.floor(zoom * 2);
+	}
+
+	/** Return active multi-unit cluster badges (`count > 1`) for the current zoom level. */
+	getUnitStackBadges(): ReadonlyArray<UnitStackBadge> {
+		return this.unitStackBadges;
+	}
+
+	/** Store raw unit buffer and cluster/upload for the current zoom level. */
 	uploadUnits(packedUnits: Float32Array) {
-		const count = Math.floor(packedUnits.length / 6);
+		const floatCount = Math.floor(packedUnits.length / 6) * 6;
+		this.rawUnitFloats = floatCount;
+		if (floatCount === 0) {
+			this.unitCount = 0;
+			this.unitStackBadges = [];
+			this.unitsNeedUpload = false;
+			return;
+		}
+		if (this.rawPackedUnits.length < floatCount) {
+			this.rawPackedUnits = new Float32Array(Math.max(floatCount, 4096 * 6));
+		}
+		this.rawPackedUnits.set(packedUnits.subarray(0, floatCount), 0);
+		const bucket = WebGLMapRenderer.getClusterZoomBucket(this.map.getZoom());
+		this.rebuildAndUploadUnits(bucket);
+	}
+
+	private uploadUnitBuffer(buf: Float32Array, count: number) {
 		this.unitCount = count;
 		if (count === 0) return;
 		const gl = this.gl;
 		gl.bindBuffer(gl.ARRAY_BUFFER, this.unitInstanceVbo);
-		if (packedUnits.length > this.unitCapacityFloats) {
-			this.unitCapacityFloats = Math.max(packedUnits.length, 4096 * 6);
+		if (buf.length > this.unitCapacityFloats) {
+			this.unitCapacityFloats = Math.max(buf.length, 4096 * 6);
 			gl.bufferData(
 				gl.ARRAY_BUFFER,
 				this.unitCapacityFloats * 4,
 				gl.DYNAMIC_DRAW,
 			);
 		}
-		gl.bufferSubData(gl.ARRAY_BUFFER, 0, packedUnits);
+		gl.bufferSubData(gl.ARRAY_BUFFER, 0, buf);
+	}
+
+	private rebuildAndUploadUnits(bucket: number) {
+		this.lastClusterZoomBucket = bucket;
+		this.unitsNeedUpload = false;
+		if (this.rawUnitFloats <= 0) {
+			this.unitCount = 0;
+			this.unitStackBadges = [];
+			return;
+		}
+		const raw = this.rawPackedUnits.subarray(0, this.rawUnitFloats);
+		if (bucket === -1) {
+			this.unitStackBadges = [];
+			this.uploadUnitBuffer(raw, this.rawUnitFloats / 6);
+			return;
+		}
+
+		const repZoom = (bucket + 0.5) * 0.5;
+		const cellPx = repZoom < 3.5 ? 28 : 24;
+		const cellWorld = cellPx / 2 ** repZoom;
+		const rawU32 = new Uint32Array(raw.buffer, raw.byteOffset, raw.length);
+
+		interface ClusterAcc {
+			refLng: number;
+			prevLngSum: number;
+			prevLatSum: number;
+			currLngSum: number;
+			currLatSum: number;
+			strSum: number;
+			maxStr: number;
+			orgSum: number;
+			count: number;
+			countryId: number;
+			side: number;
+			atSea: number;
+			encircledCount: number;
+			flagsOr: number;
+			repKind: number;
+		}
+
+		const clusters = new Map<number, ClusterAcc>();
+		for (let i = 0; i < this.rawUnitFloats; i += 6) {
+			const prevLng = raw[i];
+			const prevLat = raw[i + 1];
+			const currLng = raw[i + 2];
+			const currLat = raw[i + 3];
+			const bits = rawU32[i + 4];
+			const str = raw[i + 5];
+
+			const countryId = bits & 0xffff;
+			const side = (bits >>> 16) & 0xf;
+			const flags = (bits >>> 20) & 0x7f;
+			const kind = (bits >>> 27) & 0x3;
+			const orgTier = (bits >>> 29) & 0x7;
+			const atSea = flags & 1;
+
+			const clat =
+				Math.max(-85.05112878, Math.min(85.05112878, currLat)) *
+				(Math.PI / 180);
+			const wx = ((currLng + 180) / 360) * 256;
+			const wy =
+				(1 - Math.log(Math.tan(Math.PI * 0.25 + clat * 0.5)) / Math.PI) *
+				0.5 *
+				256;
+			const gx = Math.max(0, Math.min(4095, Math.floor(wx / cellWorld)));
+			const gy = Math.max(0, Math.min(4095, Math.floor(wy / cellWorld)));
+			const key =
+				(((atSea * 16 + side) * 2048 + countryId) * 4096 + gy) * 4096 + gx;
+
+			const existing = clusters.get(key);
+			if (!existing) {
+				clusters.set(key, {
+					refLng: currLng,
+					prevLngSum: prevLng,
+					prevLatSum: prevLat,
+					currLngSum: currLng,
+					currLatSum: currLat,
+					strSum: str,
+					maxStr: str,
+					orgSum: orgTier,
+					count: 1,
+					countryId,
+					side,
+					atSea,
+					encircledCount: (flags & 2) !== 0 ? 1 : 0,
+					flagsOr: flags & ~2,
+					repKind: kind,
+				});
+			} else {
+				let adjCurrLng = currLng;
+				if (adjCurrLng - existing.refLng > 180) adjCurrLng -= 360;
+				else if (adjCurrLng - existing.refLng < -180) adjCurrLng += 360;
+				let adjPrevLng = prevLng;
+				if (adjPrevLng - existing.refLng > 180) adjPrevLng -= 360;
+				else if (adjPrevLng - existing.refLng < -180) adjPrevLng += 360;
+
+				existing.prevLngSum += adjPrevLng;
+				existing.prevLatSum += prevLat;
+				existing.currLngSum += adjCurrLng;
+				existing.currLatSum += currLat;
+				existing.strSum += str;
+				existing.orgSum += orgTier;
+				existing.count++;
+				if ((flags & 2) !== 0) existing.encircledCount++;
+				existing.flagsOr |= flags & ~2;
+				if (str > existing.maxStr) {
+					existing.maxStr = str;
+					existing.repKind = kind;
+				}
+			}
+		}
+
+		const outCount = clusters.size;
+		const neededFloats = outCount * 6;
+		if (this.clusteredUnitsScratch.length < neededFloats) {
+			const buf = new ArrayBuffer(Math.max(neededFloats, 4096 * 6) * 4);
+			this.clusteredUnitsScratch = new Float32Array(buf);
+			this.clusteredUnitsU32 = new Uint32Array(buf);
+		}
+		const outF32 = this.clusteredUnitsScratch;
+		const outU32 = this.clusteredUnitsU32;
+		const badges: UnitStackBadge[] = [];
+
+		let idx = 0;
+		for (const cl of clusters.values()) {
+			const inv = 1 / cl.count;
+			let prevLng = cl.prevLngSum * inv;
+			if (prevLng > 180) prevLng -= 360;
+			else if (prevLng < -180) prevLng += 360;
+			let currLng = cl.currLngSum * inv;
+			if (currLng > 180) currLng -= 360;
+			else if (currLng < -180) currLng += 360;
+			const prevLat = cl.prevLatSum * inv;
+			const currLat = cl.currLatSum * inv;
+			const encircled = cl.encircledCount * 2 >= cl.count ? 2 : 0;
+			const repFlags = (cl.flagsOr | encircled) & 0x7f;
+			const avgOrg = Math.min(7, Math.max(0, Math.round(cl.orgSum * inv)));
+			const avgStr = cl.strSum * inv;
+
+			const off = idx * 6;
+			outF32[off] = prevLng;
+			outF32[off + 1] = prevLat;
+			outF32[off + 2] = currLng;
+			outF32[off + 3] = currLat;
+			outU32[off + 4] =
+				(cl.countryId & 0xffff) |
+				((cl.side & 0xf) << 16) |
+				(repFlags << 20) |
+				((cl.repKind & 0x3) << 27) |
+				((avgOrg & 0x7) << 29);
+			outF32[off + 5] = avgStr;
+			idx++;
+
+			if (cl.count > 1) {
+				badges.push({
+					prevLat,
+					prevLng,
+					lat: currLat,
+					lng: currLng,
+					side: cl.side,
+					countryId: cl.countryId,
+					count: cl.count,
+					strengthSum: cl.strSum,
+				});
+			}
+		}
+
+		this.unitStackBadges = badges;
+		this.uploadUnitBuffer(outF32.subarray(0, neededFloats), outCount);
 	}
 
 	/** Upload instanced cities, battle markers, and explosions in one buffer. */
@@ -1710,15 +2116,10 @@ export class WebGLMapRenderer {
 		};
 
 		// Cities
-		const minPop = zoom >= 6 ? 0 : zoom >= 5 ? 100_000 : 750_000;
 		const cityRadius = Math.min(3.5, Math.max(1.5, zoom * 0.45));
 		for (let i = 0; i < cities.length; i++) {
 			const c = cities[i];
-			if (
-				!c.isCapital &&
-				(!showNonCapitals || zoom < 4 || (c.pop || 0) < minPop)
-			)
-				continue;
+			if (!shouldShowCitySquare(c, zoom, { showNonCapitals })) continue;
 			ensure(count + 1);
 			const off = count * 4;
 			this.fxScratch[off] = c.lng;
@@ -1862,6 +2263,13 @@ export class WebGLMapRenderer {
 
 		const t = this.map.getWorldTransform();
 		const zoom = this.map.getZoom();
+		const bucket = WebGLMapRenderer.getClusterZoomBucket(zoom);
+		if (
+			this.rawUnitFloats > 0 &&
+			(bucket !== this.lastClusterZoomBucket || this.unitsNeedUpload)
+		) {
+			this.rebuildAndUploadUnits(bucket);
+		}
 		const wraps = options.worldWidthDeg >= 359.5 ? 1.0 : 0.0;
 
 		// Pass 1: Political map fullscreen triangle

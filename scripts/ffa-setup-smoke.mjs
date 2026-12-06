@@ -147,10 +147,11 @@ const headers = container.children
 assert.equal(headers.length, 3);
 assert.equal(
 	headers[1].style.backgroundColor,
-	"rgba(50, 100, 255, 0.1)",
+	"rgba(50, 100, 255, 0.12)",
 	"inactive sides keep a colored surface",
 );
-assert.equal(headers[1].style.borderColor, "rgba(50, 100, 255, 0.5)");
+assert.equal(headers[1].style.color, "#f3efe2");
+assert.equal(headers[1].style.borderColor, "rgba(50, 100, 255, 0.45)");
 button.onclick();
 assert.equal(
 	container.children.length,

@@ -1,13 +1,21 @@
 import { findFlashpoint, resolveFlashpointSides } from "./bookmarks.js";
 import { buildWarEntry, countryPower, createChronicle } from "./chronicle.js";
 import { createChronicleView } from "./chronicle-view.js";
+import { pickPrimaryCapital } from "./city-visibility.js";
 import { createConflictPresentation } from "./conflict-presentation.js";
 import { showConfirm } from "./dialogs.js";
 import { el } from "./dom.js";
+import {
+	conjugateSideVerb,
+	formatInteger,
+	formatTroopMagnitude,
+	formatTroopsOf,
+	getSideDescriptor,
+} from "./format.js";
 import { createGeopolitics } from "./geopolitics.js";
 import { createNewspaper } from "./newspaper.js";
 import {
-	describeClauses,
+	describeClausesSummarized,
 	releaseDemilitarizedZones,
 } from "./peace-conference.js";
 import {
@@ -255,7 +263,10 @@ const applicationRuntime = createLiveContext(
 		evaluateGlobalConflict: () => evaluateGlobalConflict,
 		applyTreaty: () => applyTreaty,
 		peaceTreatiesDisabled: () => peaceTreatiesDisabled,
+		mapMode: () => mapMode,
 		setMapMode: () => setMapMode,
+		toggleWeather: () => toggleWeather,
+		toggleDayNight: () => toggleDayNight,
 		showTreatyOffer: () => showTreatyOffer,
 		bombs: () => bombs,
 		playExplosionSound: () => playExplosionSound,
@@ -304,7 +315,9 @@ const applicationRuntime = createLiveContext(
 		useSecretSoundsCheckbox: () => useSecretSoundsCheckbox,
 		useSecretSounds: () => useSecretSounds,
 		setSecretSounds: () => setSecretSounds,
+		setupShowMountainsCheckbox: () => setupShowMountainsCheckbox,
 		setupDisableMountainsCheckbox: () => setupDisableMountainsCheckbox,
+		showMountainsCheckbox: () => showMountainsCheckbox,
 		mainDisableMountainsCheckbox: () => mainDisableMountainsCheckbox,
 		loadTerrain: () => loadTerrain,
 		restartScenarioBtn: () => restartScenarioBtn,
@@ -316,6 +329,7 @@ const applicationRuntime = createLiveContext(
 		updateLoop: () => updateLoop,
 		pauseBtn: () => pauseBtn,
 		togglePause: () => togglePause,
+		updateSpeedControls: () => updateSpeedControls,
 		speedControls: () => speedControls,
 		speedInputs: () => speedInputs,
 		currentSpeedIndex: () => currentSpeedIndex,
@@ -381,6 +395,7 @@ const applicationRuntime = createLiveContext(
 		worldHeightDeg: () => worldHeightDeg,
 		mapName: () => mapName,
 		missilesEnabled: () => missilesEnabled,
+		enableBombsCheckbox: () => enableBombsCheckbox,
 		disableBombsCheckbox: () => disableBombsCheckbox,
 		getCookie: () => getCookie,
 		applyWorldBounds: () => applyWorldBounds,
@@ -428,6 +443,7 @@ const applicationRuntime = createLiveContext(
 		findCityAtLatLng: () => findCityAtLatLng,
 		coordsDisplay: () => coordsDisplay,
 		isCustomTerrain: () => isCustomTerrain,
+		showCountryGradientCheckbox: () => showCountryGradientCheckbox,
 		disableCountryGradientCheckbox: () => disableCountryGradientCheckbox,
 		disableCountryGradient: () => disableCountryGradient,
 		isPainting: () => isPainting,
@@ -587,14 +603,21 @@ const applicationRuntime = createLiveContext(
 		createArmyFormation: () => createArmyFormation,
 		deepClone: () => deepClone,
 		DEFAULT_SIDE_COLORS: () => DEFAULT_SIDE_COLORS,
+		enablePuppetsCheckbox: () => enablePuppetsCheckbox,
 		disablePuppetsCheckbox: () => disablePuppetsCheckbox,
 		formatGameDate: () => formatGameDate,
 		gameDateDisplay: () => gameDateDisplay,
 		gameTimeAccumulatorMs: () => gameTimeAccumulatorMs,
 		generals: () => generals,
 		generateProvinces: () => generateProvinces,
+		currentWar: () => currentWar,
+		getActiveConflictStatusTitle: () => getActiveConflictStatusTitle,
+		getCountryHoverInfo: () => getCountryHoverInfo,
 		getCountryLivePersonnel: () => getCountryLivePersonnel,
 		getSideDisplayName: () => getSideDisplayName,
+		livePersonnelByCountry: () => livePersonnelByCountry,
+		puppetOverlords: () => puppetOverlords,
+		worldOccupierMap: () => primaryOccupierMap,
 		initialBiomeMaskSnapshot: () => initialBiomeMaskSnapshot,
 		initialCitiesSnapshot: () => initialCitiesSnapshot,
 		initialCombatants: () => initialCombatants,
@@ -641,6 +664,7 @@ const applicationRuntime = createLiveContext(
 		treatyMsg: () => treatyMsg,
 		tutorialActive: () => tutorialActive,
 		unitCountsDiv: () => unitCountsDiv,
+		syncWarOverviewSideMember: () => syncWarOverviewSideMember,
 		updateFfaSetupUi: () => updateFfaSetupUi,
 		updateWarOverview: () => updateWarOverview,
 		timeSystemCheckbox: () => timeSystemCheckbox,
@@ -970,6 +994,12 @@ const applicationRuntime = createLiveContext(
 		gameState: (value) => {
 			gameState = value;
 			simulationClient.syncControls();
+		},
+		mapMode: (value) => {
+			mapMode = value;
+		},
+		puppetOverlords: (value) => {
+			puppetOverlords = value instanceof Map ? value : new Map();
 		},
 		viewMode: (value) => {
 			viewMode = value;
@@ -1348,6 +1378,8 @@ function isTreatyNoticeVisible() {
 function onOperationalAiReset() {
 	_warOverviewSides = [];
 	_warOverviewLastUpdate = -Infinity;
+	livePersonnelByCountry.clear();
+	resetWarOverviewState(document);
 	const panel = document.getElementById("war-desk");
 	if (panel) panel.style.display = "none";
 }
@@ -1432,6 +1464,8 @@ const simulationClient = createSimulationClient(applicationRuntime, {
 export let dmzMask = null;
 /** Active DMZ treaties: `{ a, b, date }` country pairs. */
 let dmzTreaties = [];
+export const livePersonnelByCountry = new Map();
+export let puppetOverlords = new Map();
 let pauseOnMajorNews = false;
 let worldReactionsEnabled = true;
 let newsWarActive = false;
@@ -1442,6 +1476,7 @@ const tensionGlobeLevel = document.getElementById("tension-globe-level");
 const newspaper = createNewspaper(document, {
 	playTelegraph: (major) => playTelegraphSound(major),
 	getDateLabel: () => (gameTimeDate ? formatGameDate() : ""),
+	getDateObj: () => (gameTimeDate ? { ...gameTimeDate } : null),
 	shouldPauseOnMajor: () => pauseOnMajorNews && gameState === "SIMULATING",
 	pauseSimulation: () => {
 		if (!isPaused) togglePause();
@@ -1493,15 +1528,18 @@ function updateTensionGlobe() {
 /** Capital city of a country (by pre-war ownership), or null. */
 function capitalCityName(countryId) {
 	const owners = initialWorldControlMapSnapshot || worldControlMap;
+	const countryCapitals = [];
 	for (const city of cities || []) {
 		if (!city?.isCapital || !city.name) continue;
 		const cell = getGridIndex(city.lat, city.lng);
-		if (cell >= 0 && owners?.[cell] === countryId) return city.name;
-		if ((city.ownerId || city.sovereignId || city.countryId) === countryId) {
-			return city.name;
+		const byCell = cell >= 0 && owners?.[cell] === countryId;
+		const byOwner =
+			(city.ownerId || city.sovereignId || city.countryId) === countryId;
+		if (byCell || byOwner) {
+			countryCapitals.push(city);
 		}
 	}
-	return null;
+	return pickPrimaryCapital(countryCapitals)?.name || null;
 }
 
 function nearestCityName(lat, lng) {
@@ -1543,9 +1581,11 @@ function onWorldNewsWarStarted() {
 	geopolitics.onWarStart();
 	startWarRecording();
 	const active = sides.filter((s) => s?.length);
+	const side0 = getSideDisplayDescriptor(0);
+	const side1 = getSideDisplayDescriptor(1);
 	const headline =
 		active.length === 2
-			? `${getSideDisplayName(0)} declares war on ${getSideDisplayName(1)}`
+			? `${side0.name} ${conjugateSideVerb(side0, "declares", "declare")} war on ${side1.name}`
 			: `War erupts between ${active.length} rival powers`;
 	newspaper.publish({
 		kind: "war-declared",
@@ -1554,15 +1594,21 @@ function onWorldNewsWarStarted() {
 		headline,
 		subhead:
 			active.length === 2
-				? `Columns roll toward the border as ${getSideDisplayName(1)} mobilizes its reserves.`
+				? `Columns roll toward the border as ${side1.name} ${conjugateSideVerb(side1, "mobilizes", "mobilize")} ${side1.pronounPossessive} reserves.`
 				: "Capitals mobilize as the continent slides into a general war.",
 	});
 	for (const t of released.broken) {
+		const troopsA = formatTroopsOf(countryName(t.a));
+		const troopsB = formatTroopsOf(countryName(t.b));
+		const capTroopsA = troopsA.charAt(0).toUpperCase() + troopsA.slice(1);
 		newspaper.publish({
 			kind: "dmz-broken",
 			major: false,
-			headline: `${countryName(t.a)} and ${countryName(t.b)} troops pour into the demilitarized zone`,
+			headline: `${capTroopsA} and ${troopsB} pour into the demilitarized zone`,
 		});
+	}
+	if (statusText && gameState === "SIMULATING" && !godModeActive) {
+		statusText.innerText = getActiveConflictStatusTitle();
 	}
 	updateTensionGlobe();
 }
@@ -1583,14 +1629,17 @@ function reportCapitalFallen(info) {
 	if (!info) return;
 	geopolitics.notify("capitalFallen", info);
 	const capital = capitalCityName(info.countryId);
+	const countryDesc = getSideDescriptor([{ name: info.countryName }]);
+	const rawTroops = formatTroopsOf(info.holderName);
+	const capTroops = rawTroops.charAt(0).toUpperCase() + rawTroops.slice(1);
 	newspaper.publish({
 		kind: "capital-fallen",
 		image: "capital-fallen",
 		major: true,
 		headline: capital
 			? `The fall of ${capital}`
-			: `${info.countryName}'s capital falls`,
-		subhead: `${info.holderName} troops march into the capital of ${info.countryName}. The government flees as resistance crumbles.`,
+			: `${countryDesc.possessive} capital falls`,
+		subhead: `${capTroops} march into the capital of ${info.countryName}. The government flees as resistance crumbles.`,
 	});
 }
 
@@ -1599,6 +1648,7 @@ function reportPocketWipe(info) {
 	geopolitics.notify("pocketWipe", info);
 	const place = nearestCityName(info.lat, info.lng);
 	const men = Math.round((info.capturedMen || 0) / 1000) * 1000;
+	const menText = formatTroopMagnitude(men);
 	if (currentWar && men > (currentWar.biggestPocket?.men || 0)) {
 		currentWar.biggestPocket = { men, place };
 	}
@@ -1608,8 +1658,8 @@ function reportPocketWipe(info) {
 		image: "encirclement",
 		major,
 		headline: place
-			? `Encirclement near ${place}: ${men.toLocaleString("en-US")} captured`
-			: `Pocket destroyed: ${men.toLocaleString("en-US")} captured`,
+			? `Encirclement near ${place}: ${menText} captured`
+			: `Pocket destroyed: ${menText} captured`,
 		subhead: major
 			? "Cut off from supply, an entire army group lays down its arms after days of encirclement."
 			: undefined,
@@ -1619,16 +1669,19 @@ function reportPocketWipe(info) {
 function reportCapitulation(country) {
 	if (!country) return;
 	geopolitics.notify("capitulation", country);
-	const winner =
-		country.winnerSide >= 0 ? getSideDisplayName(country.winnerSide) : null;
+	const winnerDesc =
+		country.winnerSide >= 0
+			? getSideDisplayDescriptor(country.winnerSide)
+			: null;
+	const countryDesc = getSideDescriptor([country]);
 	newspaper.publish({
 		kind: "capitulation",
 		image: "capitulation",
 		major: true,
-		headline: `${country.name} capitulates`,
-		subhead: winner
-			? `${country.name}'s government signs an unconditional surrender. ${winner} will decide its fate at the peace table.`
-			: `${country.name}'s government signs an unconditional surrender.`,
+		headline: `${country.name} ${conjugateSideVerb(countryDesc, "capitulates", "capitulate")}`,
+		subhead: winnerDesc
+			? `${countryDesc.possessive} government signs an unconditional surrender. ${winnerDesc.name} will decide ${countryDesc.pronounPossessive} fate at the peace table.`
+			: `${countryDesc.possessive} government signs an unconditional surrender.`,
 	});
 }
 
@@ -1640,12 +1693,16 @@ function applyPeaceSettlement({ settlement, treatyType, winnerSide }) {
 		if (!meta || !overlord) continue;
 		if (!meta.baseFlagUrl) meta.baseFlagUrl = meta.flagUrl || null;
 		meta.overlordId = overlord;
+		puppetOverlords.set(puppet, overlord);
 		generatePuppetFlag(puppet, overlord);
 	}
 	for (const id of settlement.liberated) {
 		const meta = countryMetadata?.[id - 1];
 		if (meta) meta.overlordId = null;
+		puppetOverlords.delete(id);
 	}
+	influenceLayer?.setDiplomacyOverlay?.(puppetOverlords);
+	influenceLayer?._glRenderer?.setDiplomacyOverlay?.(puppetOverlords);
 	const len = settlement.dmz.length;
 	if (settlement.clauses.some((c) => c.type === "dmz")) {
 		if (!dmzMask || dmzMask.length !== len) dmzMask = new Uint8Array(len);
@@ -1665,7 +1722,12 @@ function applyPeaceSettlement({ settlement, treatyType, winnerSide }) {
 		(winnerSide >= 0 ? sides[winnerSide]?.[0]?.id : 0) ||
 		0;
 	const city = lead ? capitalCityName(lead) : null;
-	const lines = describeClauses(settlement.clauses, countryName);
+	const clauseSummary = describeClausesSummarized(
+		settlement.clauses,
+		countryName,
+		4,
+	);
+	const lines = clauseSummary.allLines;
 	if (currentWar) {
 		currentWar.clauses = lines;
 		currentWar.treatyName = city ? `Treaty of ${city}` : "";
@@ -1680,9 +1742,8 @@ function applyPeaceSettlement({ settlement, treatyType, winnerSide }) {
 			: treatyType === 3
 				? "Armistice signed"
 				: "Peace conference ends the war",
-		subhead: lines.length
-			? `${lines.slice(0, 4).join(". ")}.`
-			: "The guns fall silent along the frozen front line.",
+		subhead:
+			clauseSummary.text || "The guns fall silent along the frozen front line.",
 	});
 }
 
@@ -1703,6 +1764,10 @@ function resetWorldNews({ keepBorders = false } = {}) {
 		geopolitics.reset();
 		dmzMask = null;
 		dmzTreaties = [];
+		puppetOverlords.clear();
+		livePersonnelByCountry.clear();
+		influenceLayer?.setDiplomacyOverlay?.(puppetOverlords);
+		influenceLayer?._glRenderer?.setDiplomacyOverlay?.(puppetOverlords);
 		timelapses.clear();
 		if (timelapseTheater.isOpen) timelapseTheater.close();
 	}
@@ -1771,6 +1836,9 @@ function startWarRecording() {
 	const day = dayNumber(gameTimeDate);
 	currentWar = {
 		id: `war-${Date.now().toString(36)}`,
+		title: activeFlashpoint
+			? findFlashpoint(activeFlashpoint)?.title || ""
+			: currentScenarioContext?.name || "",
 		startedAt: Date.now(),
 		startDay: day,
 		startCells: sides.map((_s, i) => _cachedSideTerritoryCounts?.[i] || 0),
@@ -1989,7 +2057,7 @@ async function launchFlashpoint(id) {
 	setThemeTrack(flashpoint.theme);
 	updateSidesUI();
 	map?.fitBounds?.(flashpoint.bounds);
-	statusText.innerText = `${flashpoint.title}: press Start War`;
+	statusText.innerText = `${flashpoint.title} — Ready to start`;
 }
 
 import { createSimulationWorld } from "./simulation-world.js";
@@ -2372,7 +2440,11 @@ import {
 	selectMajorityOwnerTransfers,
 	selectOccupationController,
 } from "./surrender.js";
-import { initWarOverview, renderWarOverview } from "./war-overview.js";
+import {
+	initWarOverview,
+	renderWarOverview,
+	resetWarOverviewState,
+} from "./war-overview.js";
 
 let _jsZipPromise = null;
 async function getJSZip() {
@@ -2616,6 +2688,36 @@ export let mapMode = 0; // 0=Political, 1=Terrain, 2=Supply, 3=Casualties, 4=Dip
 export let weatherEnabled = true;
 export let dayNightEnabled = false;
 
+export function toggleWeather() {
+	weatherEnabled = !weatherEnabled;
+	playClickSound();
+	const weatherBtn =
+		typeof document !== "undefined"
+			? document.getElementById("toggle-weather-btn")
+			: null;
+	if (weatherBtn) {
+		weatherBtn.classList.toggle("is-active", weatherEnabled);
+		weatherBtn.setAttribute("aria-pressed", String(weatherEnabled));
+	}
+	influenceLayer?.requestRender?.(RENDER_LAYERS.ALL);
+	return weatherEnabled;
+}
+
+export function toggleDayNight() {
+	dayNightEnabled = !dayNightEnabled;
+	playClickSound();
+	const dayNightBtn =
+		typeof document !== "undefined"
+			? document.getElementById("toggle-daynight-btn")
+			: null;
+	if (dayNightBtn) {
+		dayNightBtn.classList.toggle("is-active", dayNightEnabled);
+		dayNightBtn.setAttribute("aria-pressed", String(dayNightEnabled));
+	}
+	influenceLayer?.requestRender?.(RENDER_LAYERS.ALL);
+	return dayNightEnabled;
+}
+
 export function setMapMode(nextMode) {
 	const clamped = Math.max(0, Math.min(4, Number(nextMode) || 0));
 	mapMode = clamped;
@@ -2630,6 +2732,13 @@ export function setMapMode(nextMode) {
 					)
 				: null;
 		if (cb) cb.checked = wantAlliance;
+		const settingsCb =
+			typeof document !== "undefined"
+				? /** @type {HTMLInputElement | null} */ (
+						document.getElementById("show-alliance-checkbox")
+					)
+				: null;
+		if (settingsCb) settingsCb.checked = wantAlliance;
 	}
 	const dock =
 		typeof document !== "undefined"
@@ -2656,21 +2765,17 @@ function bindMapModeDock() {
 		});
 	});
 	const weatherBtn = document.getElementById("toggle-weather-btn");
-	weatherBtn?.addEventListener("click", () => {
-		weatherEnabled = !weatherEnabled;
-		playClickSound();
+	if (weatherBtn) {
 		weatherBtn.classList.toggle("is-active", weatherEnabled);
 		weatherBtn.setAttribute("aria-pressed", String(weatherEnabled));
-		influenceLayer?.requestRender?.(RENDER_LAYERS.ALL);
-	});
+		weatherBtn.addEventListener("click", toggleWeather);
+	}
 	const dayNightBtn = document.getElementById("toggle-daynight-btn");
-	dayNightBtn?.addEventListener("click", () => {
-		dayNightEnabled = !dayNightEnabled;
-		playClickSound();
+	if (dayNightBtn) {
 		dayNightBtn.classList.toggle("is-active", dayNightEnabled);
 		dayNightBtn.setAttribute("aria-pressed", String(dayNightEnabled));
-		influenceLayer?.requestRender?.(RENDER_LAYERS.ALL);
-	});
+		dayNightBtn.addEventListener("click", toggleDayNight);
+	}
 }
 bindMapModeDock(); // when true, alliances override colors/flags in political/flag views
 export let showCountryLabels = true;
@@ -2682,7 +2787,6 @@ export let showBattleIndicators = true;
 // Settings > Visuals: captured land fades from its previous side's colour.
 export let borderFadeEnabled = false;
 export let showWarPlans = true;
-export let showArmyDiagnostics = false;
 // Side leaders used to coordinate strong plans.
 export let generals = [];
 export const DEFAULT_SIDE_COLORS = [
@@ -3371,8 +3475,13 @@ function renderBattleInspector(battle, isAutoRefresh = false) {
 		};
 		if (report.modifiers.mountains) addChip("MOUNTAIN TERRAIN");
 		if (report.modifiers.river) addChip("RIVER CROSSING");
-		if (report.modifiers.cityName)
-			addChip(`URBAN: ${report.modifiers.cityName.toUpperCase()}`);
+		if (report.modifiers.cityName) {
+			addChip(
+				locEl
+					? "URBAN TERRAIN"
+					: `URBAN: ${report.modifiers.cityName.toUpperCase()}`,
+			);
+		}
 		if (report.modifiers.encirclement) addChip("POCKET ENCIRCLEMENT", true);
 	}
 
@@ -3391,7 +3500,7 @@ function renderBattleInspector(battle, isAutoRefresh = false) {
 		menEl.className = "battle-side-men";
 		menEl.textContent =
 			s.personnel >= 1_000_000
-				? `${(s.personnel / 1_000_000).toFixed(2)}M`
+				? `${(s.personnel / 1_000_000).toFixed(2)}M · ${s.divisions} DIV`
 				: `${(s.personnel / 1000).toFixed(1)}K · ${s.divisions} DIV`;
 		top.append(nameEl, menEl);
 		card.appendChild(top);
@@ -3426,7 +3535,7 @@ function renderBattleInspector(battle, isAutoRefresh = false) {
 		if (s.infantry > 0) addArm(`INF × ${s.infantry}`);
 		if (s.armor > 0) addArm(`ARM ○ ${s.armor}`, "battle-arm-pill--armor");
 		if (s.artillery > 0) addArm(`ART • ${s.artillery}`);
-		if (s.amphibious > 0) addArm(`AMPH ⚓ ${s.amphibious}`);
+		if (s.amphibious > 0) addArm(`AMPH × ${s.amphibious}`);
 		if (s.encircledCount > 0)
 			addArm(`CUT OFF ${s.encircledCount}`, "battle-arm-pill--encircled");
 		card.appendChild(arms);
@@ -3919,14 +4028,23 @@ export const customTrackInput = /** @type {HTMLInputElement} */ (
 export const clearCustomTrackBtn = /** @type {HTMLButtonElement} */ (
 	document.getElementById("clear-custom-track-btn")
 );
+export const showUnitsVisuallyCheckbox = /** @type {HTMLInputElement} */ (
+	document.getElementById("show-units-visually-checkbox")
+);
 export const disableUnitsVisuallyCheckbox = /** @type {HTMLInputElement} */ (
 	document.getElementById("disable-units-visually-checkbox")
+);
+export const showCurvedLabelsCheckbox = /** @type {HTMLInputElement} */ (
+	document.getElementById("show-curved-labels-checkbox")
 );
 export const hideCurvedLabelsCheckbox = /** @type {HTMLInputElement} */ (
 	document.getElementById("hide-curved-labels-checkbox")
 );
 export const disableAutoFullscreenCheckbox = document.getElementById(
 	"disable-auto-fullscreen-checkbox",
+);
+export const showCountryGradientCheckbox = /** @type {HTMLInputElement} */ (
+	document.getElementById("show-country-gradient-checkbox")
 );
 export const disableCountryGradientCheckbox = /** @type {HTMLInputElement} */ (
 	document.getElementById("disable-country-gradient-checkbox")
@@ -3935,8 +4053,14 @@ export const disableCountryGradientCheckbox = /** @type {HTMLInputElement} */ (
 export const useSystemFontCheckbox = /** @type {HTMLInputElement} */ (
 	document.getElementById("use-system-font-checkbox")
 );
+export const enableInvisibleBuffsCheckbox = /** @type {HTMLInputElement} */ (
+	document.getElementById("enable-invisible-buffs-checkbox")
+);
 export const disableInvisibleBuffsCheckbox = /** @type {HTMLInputElement} */ (
 	document.getElementById("disable-invisible-buffs-checkbox")
+);
+export const enableWorldReactionsCheckbox = /** @type {HTMLInputElement} */ (
+	document.getElementById("enable-world-reactions-checkbox")
 );
 export const benchmarkBtn = /** @type {HTMLButtonElement} */ (
 	document.getElementById("benchmark-btn")
@@ -3950,35 +4074,67 @@ export const benchmarkDismissBtn = /** @type {HTMLButtonElement} */ (
 
 const settingsController = createSettingsController((id, value) => {
 	switch (id) {
+		case "show-mountains-checkbox":
+			mountainsEnabled = Boolean(value);
+			if (setupShowMountainsCheckbox)
+				setupShowMountainsCheckbox.checked = Boolean(value);
+			if (setupDisableMountainsCheckbox)
+				setupDisableMountainsCheckbox.checked = !value;
+			break;
 		case "disable-mountains-checkbox":
 			mountainsEnabled = !value;
+			if (setupShowMountainsCheckbox)
+				setupShowMountainsCheckbox.checked = !value;
 			if (setupDisableMountainsCheckbox)
-				setupDisableMountainsCheckbox.checked = value;
+				setupDisableMountainsCheckbox.checked = Boolean(value);
+			break;
+		case "show-units-visually-checkbox":
+			showUnitsVisually = Boolean(value);
 			break;
 		case "disable-units-visually-checkbox":
 			showUnitsVisually = !value;
 			break;
+		case "show-curved-labels-checkbox":
+			hideCurvedLabels = !value;
+			break;
 		case "hide-curved-labels-checkbox":
-			hideCurvedLabels = value;
+			hideCurvedLabels = Boolean(value);
+			break;
+		case "show-country-gradient-checkbox":
+			disableCountryGradient = !value;
 			break;
 		case "disable-country-gradient-checkbox":
-			disableCountryGradient = value;
+			disableCountryGradient = Boolean(value);
+			break;
+		case "enable-invisible-buffs-checkbox":
+			invisibleBuffsEnabled = Boolean(value);
+			influenceLayer?.render();
 			break;
 		case "disable-invisible-buffs-checkbox":
 			invisibleBuffsEnabled = !value;
 			influenceLayer?.render();
 			break;
 		case "disable-auto-fullscreen-checkbox":
-			disableFullscreen = value;
+			disableFullscreen = Boolean(value);
 			break;
 		case "use-system-font-checkbox":
-			document.body.classList.toggle("use-system-font", value);
+			document.body.classList.toggle("use-system-font", Boolean(value));
+			influenceLayer?.requestRender?.(RENDER_LAYERS.ALL);
 			break;
 		case "pause-on-news-checkbox":
-			pauseOnMajorNews = value;
+			pauseOnMajorNews = Boolean(value);
+			break;
+		case "enable-world-reactions-checkbox":
+			worldReactionsEnabled = Boolean(value);
 			break;
 		case "disable-world-reactions-checkbox":
 			worldReactionsEnabled = !value;
+			break;
+		case "enable-bombs-checkbox":
+			bombsDisabled = !value || !missilesEnabled;
+			break;
+		case "disable-bombs-checkbox":
+			bombsDisabled = Boolean(value) || !missilesEnabled;
 			break;
 	}
 });
@@ -4126,81 +4282,81 @@ export let activeTutorialKey = "mw_tutorial_finished";
 
 export const conquestTutorialSteps = [
 	{
-		icon: "⚔️",
+		icon: "",
 		title: "Welcome Commander",
 		content:
 			"Modern Wars is a grand strategy simulation of <b>organic frontlines</b>. Let's walk through a basic engagement setup.",
 		actionRequired: "CLICK_NEXT",
 	},
 	{
-		icon: "🌍",
+		icon: "",
 		title: "Initialize World",
 		content:
-			"First, let's load the global theater. Click 'Next' to initialize the engine.",
+			"First, let's load the global theater. Click 'Next' to initialize the map.",
 		actionRequired: "LOAD_MAP",
 	},
 	{
-		icon: "🇩🇪",
+		icon: "",
 		title: "Recruit Side A",
 		content:
 			"We need an aggressor. Find <b>Germany</b> on the map and click it to recruit for Side A.",
 		actionRequired: "SELECT_GERMANY",
 	},
 	{
-		icon: "🇵🇱",
+		icon: "",
 		title: "Recruit Side B",
 		content:
 			"Now for the opposition. Switch to <b>Side B</b> in the setup panel, then click <b>Poland</b> on the map.",
 		actionRequired: "SELECT_POLAND",
 	},
 	{
-		icon: "⚔️",
+		icon: "",
 		title: "Launch Operation",
 		content:
-			"Both sides are ready. Click <b>Inaugurate Conflict</b> to begin the simulation.",
+			"Both sides are ready. Click <b>Start War</b> to begin the simulation.",
 		actionRequired: "START_WAR",
 	},
 	{
-		icon: "🛡️",
+		icon: "",
 		title: "The Frontline",
 		content:
-			"The war is live! Units will now push borders organically. You can use <b>God Mode</b> to edit the map while the simulation runs. Good luck, Commander.",
+			"The war is live! Units will now push borders organically. Use <b>Map Modes</b> in the bottom-right dock to inspect terrain, supply, casualties, or diplomacy, and open <b>Sandbox Mode</b> or <b>Restart War</b> from the Command menu.",
 		actionRequired: "CLICK_FINISH",
 	},
 ];
 
 export const editorTutorialSteps = [
 	{
-		icon: "🛠️",
+		icon: "",
 		title: "World Builder",
 		content:
-			"Welcome to the <b>Satellite Editor</b>. Here you can redraw history or create entirely new worlds from scratch.",
+			"Welcome to the <b>Map Editor</b>. Here you can redraw history or create entirely new worlds from scratch.",
 		actionRequired: "CLICK_NEXT",
 	},
 	{
-		icon: "🏳️",
+		icon: "",
 		title: "Establish Nations",
 		content:
 			"First, click the <b>New Nation</b> button in the top-left toolbox. Define its name and color, then <b>click on the map</b> to establish its capital.",
 		actionRequired: "CLICK_NEXT",
 	},
 	{
-		icon: "🎨",
+		icon: "",
 		title: "Painting Borders",
 		content:
-			"Once a nation exists, <b>select it</b> on the map to open the <b>Inspector</b>. Use the <b>Manual Paint</b> tool to grow its territory cell by cell.",
+			"Once a nation exists, <b>select it</b> on the map to open the <b>Inspector</b>. Use the <b>Paint</b> tool to grow its territory cell by cell.",
 		actionRequired: "CLICK_NEXT",
 	},
 	{
-		icon: "📐",
+		icon: "",
 		title: "Annexation Tool",
 		content:
-			"Want modern borders instantly? Use the <b>Annex Tool</b> in the Inspector. Type a name like <b>'France'</b> to absorb its real-world territory.",
+			"Want modern borders instantly? Use <b>Annex</b> in the Inspector. Type a name like <b>'France'</b> to absorb its real-world territory.",
 		actionRequired: "CLICK_NEXT",
 	},
 	{
-		icon: "💾",
-		title: "Save Your Vision",
+		icon: "",
+		title: "Save Your Map",
 		content:
 			"Once your map is complete, use <b>Save Preset</b> to keep it as a file you can load or share yourself.",
 		actionRequired: "CLICK_FINISH",
@@ -4232,17 +4388,21 @@ export function updateTutorialUI() {
 	step.content.split(/<b>|<\/b>/).forEach((part, i) => {
 		if (part) tutorialBody.append(i % 2 ? el("b", { text: part }) : part);
 	});
+	const headerChildren = [];
+	if (step.icon) {
+		headerChildren.push(
+			el("span", { className: "tutorial-icon", text: step.icon }),
+			" ",
+		);
+	}
+	headerChildren.push(
+		el("h2", { className: "tutorial-title", text: step.title }),
+	);
 	tutorialStepContainer.replaceChildren(
 		el(
 			"div",
 			{ className: "tutorial-step" },
-			el(
-				"div",
-				{ className: "tutorial-header" },
-				el("span", { className: "tutorial-icon", text: step.icon }),
-				" ",
-				el("h2", { className: "tutorial-title", text: step.title }),
-			),
+			el("div", { className: "tutorial-header" }, ...headerChildren),
 			tutorialBody,
 		),
 	);
@@ -4323,14 +4483,26 @@ export const noPeaceCheckbox = /** @type {HTMLInputElement} */ (
 	document.getElementById("no-peace-checkbox")
 );
 
+export const enableBombsCheckbox = /** @type {HTMLInputElement} */ (
+	document.getElementById("enable-bombs-checkbox")
+);
 export const disableBombsCheckbox = /** @type {HTMLInputElement} */ (
 	document.getElementById("disable-bombs-checkbox")
+);
+export const setupShowMountainsCheckbox = /** @type {HTMLInputElement} */ (
+	document.getElementById("setup-show-mountains-checkbox")
 );
 export const setupDisableMountainsCheckbox = /** @type {HTMLInputElement} */ (
 	document.getElementById("setup-disable-mountains-checkbox")
 );
+export const enablePuppetsCheckbox = /** @type {HTMLInputElement} */ (
+	document.getElementById("enable-puppets-checkbox")
+);
 export const disablePuppetsCheckbox = /** @type {HTMLInputElement} */ (
 	document.getElementById("disable-puppets-checkbox")
+);
+export const showMountainsCheckbox = /** @type {HTMLInputElement} */ (
+	document.getElementById("show-mountains-checkbox")
 );
 export const mainDisableMountainsCheckbox = /** @type {HTMLInputElement} */ (
 	document.getElementById("disable-mountains-checkbox")
@@ -4360,7 +4532,7 @@ export const resetBtn = /** @type {HTMLButtonElement} */ (
 
 // Buttons use clear text, ensure visibility is correct
 if (quickRestartBtn) {
-	quickRestartBtn.textContent = "QUICK RESTART";
+	quickRestartBtn.textContent = "Restart War";
 }
 if (resetBtn) {
 	resetBtn.textContent = "RESET";
@@ -4474,8 +4646,8 @@ export function rebuildStatsPanel() {
 	if (unitCountsDisplay) {
 		unitCountsDisplay.replaceChildren();
 		const spans = [];
-		for (let i = 0; i < sides.length; i++) {
-			if (i > 0) {
+		activeSides.forEach((s, pos) => {
+			if (pos > 0) {
 				const vs = document.createElement("span");
 				vs.className = "hud-vs-separator";
 				vs.textContent = " vs ";
@@ -4485,12 +4657,12 @@ export function rebuildStatsPanel() {
 			span.className = "hud-side-accent";
 			span.style.setProperty(
 				"--side-color",
-				sideColors[i].replace(rgbaRe, "1)"),
+				sideColors[s.idx].replace(rgbaRe, "1)"),
 			);
-			span.textContent = "0";
+			span.textContent = formatInteger(_cachedSideUnitCounts[s.idx] || 0);
 			unitCountsDisplay.appendChild(span);
-			spans[i] = span;
-		}
+			spans[s.idx] = span;
+		});
 		_cachedUnitCountSpans = spans;
 	}
 
@@ -5454,10 +5626,11 @@ function handleCountryClickOwned(
 			if (ownerIdAtClick > 0) {
 				godBombSourceId = ownerIdAtClick;
 				const meta = countryMetadata[godBombSourceId - 1];
-				statusText.innerText = `GOD BOMB: ${meta?.name || "Nation"} is the bomber. Click anywhere to target.`;
+				statusText.innerText = `AIRSTRIKE: ${meta?.name || "Nation"} selected as launch origin. Click anywhere to target.`;
 				playClickSound();
 			} else {
-				statusText.innerText = "GOD BOMB: Click a country to select who fires.";
+				statusText.innerText =
+					"AIRSTRIKE: Click a country to select the launch origin.";
 			}
 		} else {
 			// Firing Phase: Launch bomb from the source country to the clicked location
@@ -5499,7 +5672,7 @@ function handleCountryClickOwned(
 				launchBomb(fromLat, fromLng, latlng.lat, latlng.lng, sideIdx);
 			}
 			playClickSound();
-			statusText.innerText = `GOD BOMB: ${senderMeta?.name || "Nation"} strike launched. (Shift+Click to change bomber)`;
+			statusText.innerText = `AIRSTRIKE: ${senderMeta?.name || "Nation"} strike launched. (Shift+Click to change origin)`;
 		}
 		return;
 	}
@@ -5646,7 +5819,7 @@ function handleCountryClickOwned(
 		statusText.innerText =
 			count > 0
 				? `Selected ${count} countr${count === 1 ? "y" : "ies"} for ZIP export`
-				: "Map Editor (Alpha)";
+				: "Map Editor";
 		// Keep normal inspector / setup logic from running on Ctrl-click
 		influenceLayer.render();
 		return;
@@ -5724,7 +5897,7 @@ function handleCountryClickOwned(
 
 			if (godModeActive && gameState === "EDITOR_ACTIVE") {
 				const meta = countryMetadata[sovereignId - 1];
-				statusText.innerText = `GOD MODE: ${meta?.name || "Selected Nation"} selected.`;
+				statusText.innerText = `SANDBOX: ${meta?.name || "Selected Nation"} selected.`;
 			}
 		}
 		return;
@@ -5857,7 +6030,8 @@ function handleCountryClickOwned(
 		else playCountrySelectSound(pan);
 	}
 	updateSidesUI();
-	statusText.innerText = "Conflict Setup (Select more or click Inaugurate)";
+	statusText.innerText =
+		"Conflict Setup (Select countries and click Start War)";
 	influenceLayer.render();
 
 	// Tutorial Progression Logic
@@ -5950,12 +6124,174 @@ export function deepClone(obj) {
 	}
 }
 
+function getSideDisplayDescriptor(
+	sideIndex,
+	sideCountries = sides[sideIndex] || [],
+) {
+	if (!sideCountries?.length) {
+		const fallback = `Side ${String.fromCharCode(65 + sideIndex)}`;
+		return {
+			name: fallback,
+			shortName: fallback,
+			isPlural: false,
+			possessive: `${fallback}'s`,
+			verbS: "s",
+			pronounPossessive: "its",
+		};
+	}
+	return getSideDescriptor(sideCountries, {
+		flashpointId: currentWar?.bookmark || activeFlashpoint || undefined,
+		sideIndex,
+	});
+}
+
 function getSideDisplayName(sideIndex, sideCountries = sides[sideIndex] || []) {
-	const first = sideCountries[0];
-	if (!first) return `Side ${String.fromCharCode(65 + sideIndex)}`;
-	return sideCountries.length > 1
-		? `${first.name} Allies`
-		: first.name || `Side ${String.fromCharCode(65 + sideIndex)}`;
+	return getSideDisplayDescriptor(sideIndex, sideCountries).name;
+}
+
+function getActiveConflictStatusTitle() {
+	if (currentWar?.title) return currentWar.title;
+	const fpId = currentWar?.bookmark || activeFlashpoint;
+	const fpTitle = fpId ? findFlashpoint(fpId)?.title : null;
+	if (fpTitle) return fpTitle;
+	if (currentScenarioContext?.name) return currentScenarioContext.name;
+	if (typeof sides !== "undefined") {
+		const activeSides = sides.filter((s) => s?.length > 0);
+		if (activeSides.length === 2) {
+			return `${getSideDisplayDescriptor(0).shortName} vs ${getSideDisplayDescriptor(1).shortName}`;
+		}
+	}
+	return ffaMode ? "Free-for-All Conflict" : "Modern Conflict";
+}
+
+function panToCountry(countryId) {
+	if (!map || !countryId) return;
+	const owners = initialWorldControlMapSnapshot || worldControlMap;
+	const countryCapitals = [];
+	for (const city of cities || []) {
+		if (!city?.isCapital || !Number.isFinite(city.lat)) continue;
+		const cell = getGridIndex(city.lat, city.lng);
+		const byCell = cell >= 0 && owners?.[cell] === countryId;
+		const byOwner =
+			(city.ownerId || city.sovereignId || city.countryId) === countryId;
+		if (byCell || byOwner) countryCapitals.push(city);
+	}
+	const primary = pickPrimaryCapital(countryCapitals);
+	if (primary && Number.isFinite(primary.lat) && Number.isFinite(primary.lng)) {
+		const targetZoom = Math.max(map.getZoom?.() || 4, 5);
+		map.setView?.([primary.lat, primary.lng], targetZoom);
+		return;
+	}
+	const meta = countryMetadata?.[countryId - 1];
+	if (
+		meta?.stableCenter &&
+		Number.isFinite(meta.stableCenter.lat) &&
+		Number.isFinite(meta.stableCenter.lng)
+	) {
+		const targetZoom = Math.max(map.getZoom?.() || 4, 4.5);
+		map.setView?.([meta.stableCenter.lat, meta.stableCenter.lng], targetZoom);
+		return;
+	}
+	if (
+		meta?.bounds &&
+		Number.isFinite(meta.bounds.minX) &&
+		meta.bounds.maxX >= meta.bounds.minX
+	) {
+		const res = CONFIG.GRID_RES;
+		const lat = (meta.bounds.minY + meta.bounds.maxY) * 0.5 * res - 90;
+		const lng = (meta.bounds.minX + meta.bounds.maxX) * 0.5 * res - 180;
+		const targetZoom = Math.max(map.getZoom?.() || 4, 4.5);
+		map.setView?.([lat, lng], targetZoom);
+	}
+}
+
+function getCountryHoverInfo(lat, lng) {
+	if (!Number.isFinite(lat) || !Number.isFinite(lng) || !worldControlMap) {
+		return null;
+	}
+	const idx = getGridIndex(lat, lng);
+	if (idx < 0 || idx >= worldControlMap.length) return null;
+	const sovereignId = worldControlMap[idx] || 0;
+	if (sovereignId <= 0) return null;
+	const meta = countryMetadata?.[sovereignId - 1];
+	if (!meta) return null;
+
+	const isWar =
+		gameState === "SIMULATING" ||
+		(godModeActive && preGodModeState === "SIMULATING");
+	let occupiedById = 0;
+	if (
+		isWar &&
+		landMask?.[idx] === 2 &&
+		Math.abs(occupationMap?.[idx] || 0) > 0.05 &&
+		primaryOccupierMap?.[idx] > 0
+	) {
+		const occId = primaryOccupierMap[idx];
+		if (occId !== sovereignId) occupiedById = occId;
+	}
+
+	const overlordId =
+		(puppetOverlords.get(sovereignId) || meta.overlordId || 0) | 0;
+	const overlordMeta =
+		overlordId > 0 ? countryMetadata?.[overlordId - 1] : null;
+	const occupiedMeta =
+		occupiedById > 0 ? countryMetadata?.[occupiedById - 1] : null;
+
+	return {
+		id: sovereignId,
+		countryId: sovereignId,
+		name: meta.displayName || meta.name || `Country ${sovereignId}`,
+		overlordId: overlordId > 0 ? overlordId : null,
+		overlordName:
+			overlordId > 0
+				? overlordMeta?.displayName ||
+					overlordMeta?.name ||
+					`Country ${overlordId}`
+				: null,
+		occupiedById: occupiedById > 0 ? occupiedById : null,
+		occupiedByName:
+			occupiedById > 0
+				? occupiedMeta?.displayName ||
+					occupiedMeta?.name ||
+					`Country ${occupiedById}`
+				: null,
+	};
+}
+
+function syncWarOverviewSideMember(countryMeta, sideIdx) {
+	if (gameMode !== "CONQUEST" || !countryMeta || !(sideIdx >= 0)) return;
+	if (!Array.isArray(_warOverviewSides)) _warOverviewSides = [];
+	const sideUid = sideUids?.[sideIdx];
+	let sideEntry =
+		(sideUid && _warOverviewSides.find((entry) => entry?.uid === sideUid)) ||
+		_warOverviewSides[sideIdx];
+	if (!sideEntry) {
+		sideEntry = {
+			uid: sideUid,
+			name: getSideDisplayName(sideIdx),
+			color: sideColors?.[sideIdx] || countryMeta.color,
+			countries: [],
+		};
+		_warOverviewSides[sideIdx] = sideEntry;
+	}
+	if (!Array.isArray(sideEntry.countries)) sideEntry.countries = [];
+	const countryId = countryMeta.id;
+	const existingIdx = sideEntry.countries.findIndex((c) => c?.id === countryId);
+	if (existingIdx === -1) {
+		sideEntry.countries.push({
+			id: countryId,
+			name: countryMeta.name,
+			color: countryMeta.color,
+			initialIndustry: countryMeta.initialIndustry,
+		});
+	} else {
+		sideEntry.countries[existingIdx] = {
+			...sideEntry.countries[existingIdx],
+			...countryMeta,
+		};
+	}
+	const updatedName = getSideDisplayName(sideIdx);
+	if (updatedName) sideEntry.name = updatedName;
 }
 
 function applyBroadSetupPosture(posture) {
@@ -6006,14 +6342,22 @@ export function getAiOperationsSnapshot(
 }
 
 function warDeskOverviewRows() {
+	const hasLiveWasmPersonnel =
+		(typeof simulationClient !== "undefined" &&
+			Boolean(simulationClient?.getLatestWasmFrameSummary?.())) ||
+		(typeof livePersonnelByCountry !== "undefined" &&
+			livePersonnelByCountry instanceof Map &&
+			livePersonnelByCountry.size > 0);
 	const personnel = new Map();
-	for (const unit of units) {
-		if (unit.health > 0)
-			personnel.set(
-				unit.sovereignId,
-				(personnel.get(unit.sovereignId) || 0) +
-					getLiveFormationPersonnel(unit),
-			);
+	if (!hasLiveWasmPersonnel) {
+		for (const unit of units) {
+			if (unit.health > 0)
+				personnel.set(
+					unit.sovereignId,
+					(personnel.get(unit.sovereignId) || 0) +
+						getLiveFormationPersonnel(unit),
+				);
+		}
 	}
 	const rows = [];
 	const detail = (held, total) =>
@@ -6047,15 +6391,17 @@ function warDeskOverviewRows() {
 			const retained =
 				sideIndex >= 0 ? ledger?.deJureControlBySide?.[sideIndex] || 0 : 0;
 			const losses = Math.round(countryCasualties.get(country.id) || 0);
+			const stats = latestCountryStats.get(country.id);
+			const meta = countryMetadata?.[country.id - 1];
+			const deployed = hasLiveWasmPersonnel
+				? livePersonnelByCountry.get(country.id) || 0
+				: personnel.get(country.id) || 0;
 			held += retained;
 			total += original;
 			casualties += losses;
 			const economy = economyStatsFor(country.id);
 			if (economy) {
-				const weight = Math.max(
-					1,
-					countryMetadata[country.id - 1]?.pop || original || 1,
-				);
+				const weight = Math.max(1, meta?.pop || original || 1);
 				econWeight += weight;
 				econSum.industry += economy.industry * weight;
 				econSum.fuel += economy.fuel * weight;
@@ -6065,28 +6411,105 @@ function warDeskOverviewRows() {
 					leadDoctrine = economy.doctrine;
 				}
 			}
+			const controlledCells = stats?.controlled ?? retained;
+			const capitulated = stats
+				? stats.active === false ||
+					(original > 0 && retained === 0 && (stats.controlled || 0) === 0)
+				: false;
+			const industryPct = economy ? economy.industry : null;
+			const industryOvercap =
+				industryPct !== null &&
+				Number.isFinite(industryPct) &&
+				industryPct > 100
+					? industryPct - 100
+					: 0;
+			const flagUrl =
+				meta?.tempFlag?.src ||
+				meta?.flagUrl ||
+				(typeof getFlagUrl === "function" &&
+				typeof findCodeByName === "function"
+					? getFlagUrl(
+							findCodeByName(meta?.name || country.name),
+							meta?.name || country.name,
+						)
+					: undefined);
 			countryRows.push({
+				id: country.id,
+				sideIdx: sideIndex >= 0 ? sideIndex : undefined,
 				kind: "country",
 				color: country.color,
 				label: country.name,
+				name: country.name,
+				flagUrl,
 				primaryLabel: "Deployed manpower",
-				value: Math.round(personnel.get(country.id) || 0),
+				value: Math.round(deployed),
 				secondaryValue: losses,
 				detail: detail(retained, original),
+				territoryPct: original > 0 ? (retained / original) * 100 : null,
+				industryPct,
+				industryOvercap,
+				fuelPct: economy ? economy.fuel : null,
+				warSupport: economy ? economy.warSupport : null,
+				doctrine: economy ? economy.doctrine : null,
+				unitCount: stats?.unitCount ?? stats?.units ?? 0,
+				cityCount: stats?.cityCount ?? stats?.cities ?? 0,
+				casualties: losses,
+				controlledCells,
+				initialCells: original,
+				active: !capitulated,
+				capitulated,
+				isMajor: false,
 				economy,
 			});
 		}
+		const sideTotalDeployed = countryRows.reduce((s, r) => s + r.value, 0);
+		const sideMaxDeployed = countryRows.reduce(
+			(m, r) => Math.max(m, r.value),
+			0,
+		);
+		for (const row of countryRows) {
+			row.isMajor =
+				countryRows.length <= 2 ||
+				row.cityCount >= 3 ||
+				(sideTotalDeployed > 0 && row.value / sideTotalDeployed >= 0.05) ||
+				(sideMaxDeployed > 0 && row.value >= sideMaxDeployed * 0.15) ||
+				(total > 0 && row.initialCells >= total * 0.12);
+		}
+		countryRows.sort((a, b) => {
+			if (a.capitulated !== b.capitulated) return a.capitulated ? 1 : -1;
+			return 0;
+		});
+		const sideShortName =
+			typeof getSideDescriptor === "function" &&
+			sideIndex >= 0 &&
+			typeof sides !== "undefined"
+				? getSideDescriptor(sides[sideIndex] || definition.countries, {
+						flashpointId:
+							typeof currentWar !== "undefined"
+								? currentWar?.bookmark || activeFlashpoint
+								: undefined,
+						sideIndex,
+					}).shortName
+				: definition.name;
 		rows.push({
+			id: definition.uid,
+			sideIdx: sideIndex >= 0 ? sideIndex : undefined,
 			kind: "side",
 			color:
 				definition.countries.length === 1
 					? countryRows[0].color
 					: definition.color,
 			label: definition.name,
+			name: definition.name,
+			shortName: sideShortName,
 			primaryLabel: "Manpower",
 			value: sideIndex >= 0 ? Math.round(sideSoldiers[sideIndex] || 0) : 0,
 			secondaryValue: casualties,
 			detail: detail(held, total),
+			territoryPct: total > 0 ? (held / total) * 100 : null,
+			controlledCells: held,
+			initialCells: total,
+			casualties,
 			economy:
 				econWeight > 0
 					? {
@@ -6100,7 +6523,7 @@ function warDeskOverviewRows() {
 						}
 					: null,
 		});
-		if (countryRows.length > 1) rows.push(...countryRows);
+		if (countryRows.length > 0) rows.push(...countryRows);
 	}
 	return rows;
 }
@@ -6115,7 +6538,28 @@ function updateWarOverview(force = false) {
 	)
 		return;
 	_warOverviewLastUpdate = now;
-	renderWarOverview(warDeskOverviewRows());
+	const durationDays =
+		currentWar && Number.isFinite(currentWar.startDay) && gameTimeDate
+			? Math.max(1, dayNumber(gameTimeDate) - currentWar.startDay + 1)
+			: null;
+	let durationText = "";
+	if (durationDays !== null) {
+		const months = Math.floor(durationDays / 30);
+		const days = durationDays % 30;
+		if (months > 0 && days > 0) {
+			durationText = `${months}m ${days}d`;
+		} else if (months > 0) {
+			durationText = `${months} ${months === 1 ? "month" : "months"}`;
+		} else {
+			durationText = `Day ${Math.max(1, durationDays)}`;
+		}
+	}
+	const title = getActiveConflictStatusTitle() || "Active Conflict";
+	renderWarOverview(warDeskOverviewRows(), document, {
+		title,
+		durationText,
+		onPanToCountry: panToCountry,
+	});
 }
 
 function reopenConflictSetupAfterWar() {
@@ -6524,7 +6968,10 @@ export function updateLoop() {
 
 	if (_cachedUnitCountSpans.length) {
 		for (let si = 0; si < _cachedUnitCountSpans.length; si++) {
-			setPresentationText(_cachedUnitCountSpans[si], sideUnitCounts[si]);
+			const spanEl = _cachedUnitCountSpans[si];
+			if (spanEl) {
+				setPresentationText(spanEl, formatInteger(sideUnitCounts[si] || 0));
+			}
 		}
 	}
 
@@ -6545,7 +6992,7 @@ export function updateLoop() {
 			const width = `${_cachedSideTerritoryPcts[si]}%`;
 			if (segEl && segEl.style.width !== width) segEl.style.width = width;
 			const pctEl = _cachedTerritoryCtrlEls[si];
-			setPresentationText(pctEl, width);
+			if (pctEl) setPresentationText(pctEl, width);
 		}
 	}
 
@@ -6755,11 +7202,19 @@ export function openLeaderboard() {
 		return a.name.localeCompare(b.name);
 	});
 
+	let totalOwnedTiles = 0;
+	for (const r of rows) totalOwnedTiles += r.tiles;
+
 	leaderboardList.replaceChildren(
 		...rows.map((row, idx) => {
 			const unitsLabel =
 				row.estUnits > 0 ? influenceLayer.formatSoldiers(row.estUnits) : "—";
-			const tilesLabel = row.tiles.toLocaleString();
+			const sharePct =
+				totalOwnedTiles > 0 ? (row.tiles / totalOwnedTiles) * 100 : 0;
+			const tilesLabel =
+				row.tiles > 0
+					? `${formatInteger(row.tiles)} (${sharePct >= 1 ? sharePct.toFixed(1) : sharePct.toFixed(2)}%)`
+					: "0 (0%)";
 			const rank = idx + 1;
 			return el(
 				"div",
@@ -6795,8 +7250,8 @@ function setTreatyAlertVisible(visible) {
 
 export function showTreatyOffer(proposerSideIdx, willAccept) {
 	lastTreatyTick = _simTickCount;
-	const name = getSideDisplayName(proposerSideIdx);
-	treatyMsg.innerText = `${name} requests peace`;
+	const proposerDesc = getSideDisplayDescriptor(proposerSideIdx);
+	treatyMsg.innerText = `${proposerDesc.name} ${conjugateSideVerb(proposerDesc, "requests", "request")} peace`;
 	document.getElementById("treaty-status").innerText =
 		"Considering proposal...";
 	setTreatyAlertVisible(true);
@@ -6931,10 +7386,6 @@ if (showAdminRegionsCheckbox) {
 	});
 }
 
-const armyDiagnosticsCheckbox = /** @type {HTMLInputElement} */ (
-	document.getElementById("show-army-diagnostics-checkbox")
-);
-showArmyDiagnostics = getCookie("mw_show_army_decisions") === "true";
 const borderFadeCheckbox = /** @type {HTMLInputElement} */ (
 	document.getElementById("border-fade-checkbox")
 );
@@ -6945,15 +7396,6 @@ if (borderFadeCheckbox) {
 		borderFadeEnabled = /** @type {HTMLInputElement} */ (event.target).checked;
 		if (!borderFadeEnabled) clearControlFades();
 		setCookie("mw_border_fade", borderFadeEnabled ? "true" : "false");
-		influenceLayer?.render();
-	});
-}
-if (armyDiagnosticsCheckbox) {
-	armyDiagnosticsCheckbox.checked = showArmyDiagnostics;
-	armyDiagnosticsCheckbox.addEventListener("change", (event) => {
-		showArmyDiagnostics = /** @type {HTMLInputElement} */ (event.target)
-			.checked;
-		setCookie("mw_show_army_decisions", showArmyDiagnostics ? "true" : "false");
 		influenceLayer?.render();
 	});
 }
@@ -6988,6 +7430,14 @@ menu_controls.bindShowLabelsCheckboxChange();
 menu_controls.bindShowCitiesCheckboxChange();
 menu_controls.bindShowBattlesCheckboxChange();
 menu_controls.bindShowAllianceCheckboxChange();
+if (allianceViewCheckbox) {
+	allianceViewCheckbox.addEventListener("change", () => {
+		if (showAllianceCheckbox) {
+			showAllianceCheckbox.checked = allianceViewEnabled;
+		}
+		setCookie("mw_show_alliance", allianceViewEnabled ? "true" : "false");
+	});
+}
 
 // Sync mountain toggles
 menu_controls.bindNoPeaceCheckboxChange();
@@ -7047,6 +7497,14 @@ export function updateSpeedControls() {
 	pauseBtn.title = isPaused
 		? "Resume simulation (Space)"
 		: "Pause simulation (Space)";
+	if (typeof gameDateDisplay !== "undefined") {
+		gameDateDisplay?.classList?.toggle("is-paused", isPaused);
+	}
+	if (typeof document !== "undefined") {
+		document
+			.getElementById("game-status")
+			?.classList?.toggle("is-paused", isPaused);
+	}
 }
 
 export function togglePause() {
@@ -7056,11 +7514,6 @@ export function togglePause() {
 	updateSpeedControls();
 	if (typeof playPauseToggleSound === "function")
 		playPauseToggleSound(isPaused);
-	statusText.innerText = isPaused
-		? getTranslation("SIM_PAUSED")
-		: ffaMode
-			? getTranslation("STABLE")
-			: getTranslation("STABLE");
 }
 
 menu_controls.bindPauseBtnClick();
@@ -7174,30 +7627,61 @@ function initializeEngineOwned(refreshLoadedGeography) {
 		)?.value || "balanced";
 
 	// Sync global toggles from both main settings and setup panel sources
-	const mtDisabled =
-		/** @type {HTMLInputElement} */ (
-			document.getElementById("disable-mountains-checkbox")
-		).checked ||
-		/** @type {HTMLInputElement} */ (
-			document.getElementById("setup-disable-mountains-checkbox")
-		).checked;
-	mountainsEnabled = !mtDisabled;
+	const mainMtEl = /** @type {HTMLInputElement | null} */ (
+		document.getElementById("show-mountains-checkbox")
+	);
+	const legacyMainMtEl = /** @type {HTMLInputElement | null} */ (
+		document.getElementById("disable-mountains-checkbox")
+	);
+	const setupMtEl = /** @type {HTMLInputElement | null} */ (
+		document.getElementById("setup-show-mountains-checkbox")
+	);
+	const legacySetupMtEl = /** @type {HTMLInputElement | null} */ (
+		document.getElementById("setup-disable-mountains-checkbox")
+	);
+	const mainMtEnabled = mainMtEl
+		? mainMtEl.checked
+		: legacyMainMtEl
+			? !legacyMainMtEl.checked
+			: true;
+	const setupMtEnabled = setupMtEl
+		? setupMtEl.checked
+		: legacySetupMtEl
+			? !legacySetupMtEl.checked
+			: true;
+	mountainsEnabled = mainMtEnabled && setupMtEnabled;
 
-	showUnitsVisually = !(
-		/** @type {HTMLInputElement} */ (
-			document.getElementById("disable-units-visually-checkbox")
-		).checked
+	const unitsVisEl = /** @type {HTMLInputElement | null} */ (
+		document.getElementById("show-units-visually-checkbox")
 	);
-	hideCurvedLabels = !!(
-		/** @type {HTMLInputElement} */ (
-			document.getElementById("hide-curved-labels-checkbox")
-		)?.checked
+	const legacyUnitsVisEl = /** @type {HTMLInputElement | null} */ (
+		document.getElementById("disable-units-visually-checkbox")
 	);
-	disableCountryGradient = !!(
-		/** @type {HTMLInputElement} */ (
-			document.getElementById("disable-country-gradient-checkbox")
-		)?.checked
+	showUnitsVisually = unitsVisEl
+		? unitsVisEl.checked
+		: legacyUnitsVisEl
+			? !legacyUnitsVisEl.checked
+			: true;
+
+	const curvedLabelsEl = /** @type {HTMLInputElement | null} */ (
+		document.getElementById("show-curved-labels-checkbox")
 	);
+	const legacyCurvedLabelsEl = /** @type {HTMLInputElement | null} */ (
+		document.getElementById("hide-curved-labels-checkbox")
+	);
+	hideCurvedLabels = curvedLabelsEl
+		? !curvedLabelsEl.checked
+		: Boolean(legacyCurvedLabelsEl?.checked);
+
+	const gradientEl = /** @type {HTMLInputElement | null} */ (
+		document.getElementById("show-country-gradient-checkbox")
+	);
+	const legacyGradientEl = /** @type {HTMLInputElement | null} */ (
+		document.getElementById("disable-country-gradient-checkbox")
+	);
+	disableCountryGradient = gradientEl
+		? !gradientEl.checked
+		: Boolean(legacyGradientEl?.checked);
 
 	if (
 		worldControlMap &&
@@ -7256,13 +7740,15 @@ export function checkAutoLaunch() {
 	settingsOverlay.style.display = "none";
 	mainMenu.style.display = "flex";
 	gameState = "MAIN_MENU";
-	launchBtn.textContent = "Save settings";
+	launchBtn.textContent = "Save Settings";
 }
 
 // Settings Tab Logic
 menu_controls.bindSettingsTabBtnClick();
 
 // Global invisible buffs toggle wiring
+if (enableInvisibleBuffsCheckbox)
+	enableInvisibleBuffsCheckbox.checked = invisibleBuffsEnabled;
 if (disableInvisibleBuffsCheckbox)
 	disableInvisibleBuffsCheckbox.checked = !invisibleBuffsEnabled;
 
@@ -7542,7 +8028,7 @@ simulation_controls.bindDocumentVisibilityChange();
 
 sandbox_controls.bindGodModeBtnClick();
 
-initWarOverview();
+initWarOverview(document, { onPanToCountry: panToCountry });
 menu_controls.bindStartBtnClick();
 menu_controls.bindQuickRestartBtnClick();
 

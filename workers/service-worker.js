@@ -1,6 +1,6 @@
 // Service Worker — versioned offline shell plus persistent runtime data cache
 
-const CACHE_VERSION = "mw-v1.0.0";
+const CACHE_VERSION = "mw-v1.1.0";
 const APP_SHELL_PREFIX = "mw-app-shell-";
 const RUNTIME_PREFIX = "mw-runtime-";
 const LEGACY_CACHE_PREFIX = "mw-cache-";
@@ -20,6 +20,7 @@ const APP_SHELL_PATHS = [
 	"src/camera-input.ts",
 	"src/chronicle-view.js",
 	"src/chronicle.js",
+	"src/city-visibility.js",
 	"src/config.js",
 	"src/conflict-diplomacy.js",
 	"src/conflict-personnel.js",
@@ -45,6 +46,7 @@ const APP_SHELL_PATHS = [
 	"src/flag-atlas.ts",
 	"src/flag-manifest.js",
 	"src/flags.js",
+	"src/format.js",
 	"src/formation-strength.js",
 	"src/front-hover.js",
 	"src/geo-raster-assets.js",

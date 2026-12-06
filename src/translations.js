@@ -17,7 +17,7 @@ export const TRANSLATIONS = {
 			"Eurasian theater. Approximate control on 2023-01-01; fictional armies. Choose Ukraine and Russia to begin.",
 		UI_UKRAINE_2023_CREDITS: "Independent visual reconstruction",
 		UI_UKRAINE_2023_SOURCE: "Ukraine 2023 visual reference:",
-		UI_SHOW_ADMIN_REGIONS: "Show regions / oblasts",
+		UI_SHOW_ADMIN_REGIONS: "Show Regions / Oblasts",
 		UI_ADMIN_REGIONS_HELP:
 			"Modern administrative borders and names appear when zoomed in on Earth maps. Separate from military control.",
 		MAP_OCCUPIED_TERRITORY: "Occupied territory",
@@ -32,17 +32,26 @@ export const TRANSLATIONS = {
 		GRID_FAST: "Low (Fast)",
 		GRID_STD: "Standard",
 		GRID_SMOOTH: "High (Smooth)",
-		GRID_INSANE: "Insane (Ultra)",
+		GRID_INSANE: "Ultra (High Detail)",
 		GRID_SUB: "Density affects the smoothness of frontlines.",
 		MAX_UNITS: "Max Units (Global)",
 		UNIT_MIN: "100 (Minimalist)",
 		UNIT_STD: "250 (Standard)",
 		UNIT_WAR: "500 (Grand War)",
-		UNIT_STRESS: "1000 (Maximum Stress)",
+		UNIT_STRESS: "1000 (Maximum)",
 
 		BG_VOLUME: "Background Music Volume",
 
-		HIDE_UNITS: "Hide Units Visually",
+		HIDE_UNITS: "Show Units",
+		SHOW_UNITS: "Show Units",
+		SHOW_MOUNTAINS: "Show Mountains",
+		SHOW_COUNTRY_GRADIENT: "Show Country Gradient",
+		ENABLE_HIDDEN_MODIFIERS: "Enable Hidden Modifiers",
+		ENABLE_WORLD_REACTIONS: "Enable World Reactions",
+		SHOW_CURVED_LABELS: "Show Frontline Strength Labels",
+		ENABLE_MISSILES: "Enable Missiles & Strikes",
+		ENABLE_PUPPETS: "Enable Puppet States",
+		PERFORMANCE_MODE: "Performance Mode",
 
 		CONQUEST: "CONQUEST",
 
@@ -55,19 +64,15 @@ export const TRANSLATIONS = {
 		SYSTEM: "System",
 		ENGINE: "ENGINE",
 
-		STABLE: "CONNECTION STABLE",
 		LOADING: "Loading...",
-		GOD_MODE: "GOD MODE",
-		GOD_ACTIVE: "GOD ACTIVE",
-		SIM_PAUSED: "SIMULATION PAUSED",
+		GOD_MODE: "Sandbox Mode",
+		GOD_ACTIVE: "Sandbox Active",
 		SELECT_P1: "Select First Country",
 
 		CONFLICT_SETUP: "Conflict Setup",
 
-		MODERN_DAY: "2022",
+		MODERN_DAY: "2026",
 		MODERN_DAY_SUB: "Present Geopolitics (Real Earth)",
-		WW2_SCENARIO: "1936 SCENARIO",
-		WW2_SCENARIO_SUB: "WW2 Strategic Theater",
 		BACK_TO_MENU: "BACK TO MENU",
 		RANDOM_WAR_OFF: "Random War: OFF",
 		RANDOM_WAR_ON: "Random War: ON",
@@ -77,11 +82,8 @@ export const TRANSLATIONS = {
 			"Select a side, then click countries on the map to recruit them.",
 		STRATEGY: "Attack Strategy",
 
-		FIGHT_TO_DEATH: "FIGHT TO THE DEATH",
-		DISABLE_MISSILES: "DISABLE LONG-RANGE MISSILES",
-		DISABLE_MT: "DISABLE MOUNTAINS",
-		DISABLE_PUPPETS: "DISABLE PUPPETS (NO VASSAL CALL)",
-		INAUGURATE: "Inaugurate Conflict",
+		FIGHT_TO_DEATH: "Fight to the Death",
+		INAUGURATE: "Start War",
 		START_WAR: "Start War",
 
 		EXPERIMENT_AI_POSTURE: "AI Posture",
@@ -92,7 +94,6 @@ export const TRANSLATIONS = {
 		EXPERIMENT_RULES_CAPTURE: "Rules & Capture",
 
 		SHOW_AI_OPERATIONS: "Show AI Operations",
-		SHOW_ARMY_DIAGNOSTICS: "Show Army Decisions",
 		AI_OPERATIONS: "AI Operations",
 
 		MAIN_MENU: "Main Menu",
@@ -100,9 +101,8 @@ export const TRANSLATIONS = {
 		CLOSE: "Close",
 
 		POLITICAL: "POLITICAL",
-		ARROWS: "ARROWS (BUGGY)",
+		ARROWS: "Advance Arrows",
 
-		GOD: "GOD",
 		DIPLOMACY: "DIPLOMACY",
 		RESTART: "RESTART",
 		UNITS: "UNITS",
@@ -182,11 +182,20 @@ export const TRANSLATIONS = {
 		UNIT_MIN: "100 (Минимум)",
 		UNIT_STD: "250 (Стандарт)",
 		UNIT_WAR: "500 (Большая война)",
-		UNIT_STRESS: "1000 (Стресс-тест)",
+		UNIT_STRESS: "1000 (Максимум)",
 
 		BG_VOLUME: "Громкость музыки",
 
-		HIDE_UNITS: "Скрыть юнитов",
+		HIDE_UNITS: "Показывать юниты",
+		SHOW_UNITS: "Показывать юниты",
+		SHOW_MOUNTAINS: "Показывать горы",
+		SHOW_COUNTRY_GRADIENT: "Градиент границ стран",
+		ENABLE_HIDDEN_MODIFIERS: "Включить скрытые модификаторы",
+		ENABLE_WORLD_REACTIONS: "Включить мировые реакции",
+		SHOW_CURVED_LABELS: "Изогнутые названия стран",
+		ENABLE_MISSILES: "Разрешить ракеты и удары",
+		ENABLE_PUPPETS: "Призыв марионеточных государств",
+		PERFORMANCE_MODE: "Режим производительности",
 
 		CONQUEST: "ЗАВОЕВАНИЕ",
 
@@ -199,19 +208,15 @@ export const TRANSLATIONS = {
 		SYSTEM: "Система",
 		ENGINE: "ДВИЖОК",
 
-		STABLE: "СОЕДИНЕНИЕ СТАБИЛЬНО",
 		LOADING: "Загрузка...",
-		GOD_MODE: "РЕЖИМ БОГА",
-		GOD_ACTIVE: "БОГ АКТИВЕН",
-		SIM_PAUSED: "СИМУЛЯЦИЯ ПРИОСТАНОВЛЕНА",
+		GOD_MODE: "Режим песочницы",
+		GOD_ACTIVE: "Песочница активна",
 		SELECT_P1: "Выберите первую страну",
 
 		CONFLICT_SETUP: "Настройка конфликта",
 
 		MODERN_DAY: "НАШИ ДНИ",
 		MODERN_DAY_SUB: "Современная геополитика",
-		WW2_SCENARIO: "СЦЕНАРИЙ 1936",
-		WW2_SCENARIO_SUB: "Театр Второй мировой войны",
 		BACK_TO_MENU: "В МЕНЮ",
 		RANDOM_WAR_OFF: "Случ. война: ВЫКЛ",
 		RANDOM_WAR_ON: "Случ. война: ВКЛ",
@@ -220,17 +225,13 @@ export const TRANSLATIONS = {
 		SETUP_PROMPT: "Выберите сторону, затем нажимайте на страны на карте.",
 		STRATEGY: "Стратегия атаки",
 
-		FIGHT_TO_DEATH: "ВОЙНА ДО КОНЦА (БЕЗ МИРА)",
-		DISABLE_MISSILES: "ОТКЛЮЧИТЬ РАКЕТЫ",
-		DISABLE_MT: "БЕЗ ГОР",
-		DISABLE_PUPPETS: "БЕЗ ВАССАЛОВ",
-		INAUGURATE: "Начать конфликт",
+		FIGHT_TO_DEATH: "Война до конца (без мира)",
+		INAUGURATE: "Начать войну",
 		START_WAR: "Начать войну",
 
 		POLITICAL: "ПОЛИТИЧЕСКАЯ",
-		ARROWS: "СТРЕЛКИ",
+		ARROWS: "Стрелки наступления",
 
-		GOD: "БОГ",
 		DIPLOMACY: "ДИПЛОМАТИЯ",
 		RESTART: "ПЕРЕЗАПУСК",
 		UNITS: "ЮНИТЫ",
@@ -293,11 +294,20 @@ export const TRANSLATIONS = {
 		UNIT_MIN: "100 (最小限)",
 		UNIT_STD: "250 (標準)",
 		UNIT_WAR: "500 (大戦争)",
-		UNIT_STRESS: "1000 (最大負荷)",
+		UNIT_STRESS: "1000 (最大)",
 
 		BG_VOLUME: "BGM 音量",
 
-		HIDE_UNITS: "ユニットを非表示にする",
+		HIDE_UNITS: "ユニットを表示",
+		SHOW_UNITS: "ユニットを表示",
+		SHOW_MOUNTAINS: "山岳を表示",
+		SHOW_COUNTRY_GRADIENT: "国境グラデーションを表示",
+		ENABLE_HIDDEN_MODIFIERS: "隠し補正を有効にする",
+		ENABLE_WORLD_REACTIONS: "世界の反応を有効にする",
+		SHOW_CURVED_LABELS: "曲線の国名ラベルを表示",
+		ENABLE_MISSILES: "ミサイルと爆撃を有効にする",
+		ENABLE_PUPPETS: "傀儡国を有効にする",
+		PERFORMANCE_MODE: "パフォーマンスモード",
 
 		CONQUEST: "征服モード",
 
@@ -310,19 +320,15 @@ export const TRANSLATIONS = {
 		SYSTEM: "システム",
 		ENGINE: "エンジン設定",
 
-		STABLE: "接続安定",
 		LOADING: "読み込み中...",
-		GOD_MODE: "ゴッドモード",
-		GOD_ACTIVE: "ゴッドモード有効",
-		SIM_PAUSED: "シミュレーション停止中",
+		GOD_MODE: "サンドボックス",
+		GOD_ACTIVE: "サンドボックス有効",
 		SELECT_P1: "最初の国を選択",
 
 		CONFLICT_SETUP: "紛争セットアップ",
 
-		MODERN_DAY: "2022",
+		MODERN_DAY: "2026",
 		MODERN_DAY_SUB: "現在の地政学 (リアルアース)",
-		WW2_SCENARIO: "1936年シナリオ",
-		WW2_SCENARIO_SUB: "第二次世界大戦の戦略戦域",
 		BACK_TO_MENU: "メニューに戻る",
 		RANDOM_WAR_OFF: "ランダム戦争: オフ",
 		RANDOM_WAR_ON: "ランダム戦争: オン",
@@ -332,17 +338,13 @@ export const TRANSLATIONS = {
 			"陣営を選択し、マップ上の国をクリックして参加させてください。",
 		STRATEGY: "攻撃戦略",
 
-		FIGHT_TO_DEATH: "死闘モード (講和なし)",
-		DISABLE_MISSILES: "長距離ミサイル無効",
-		DISABLE_MT: "山岳無効",
-		DISABLE_PUPPETS: "傀儡国無効",
-		INAUGURATE: "紛争開始",
+		FIGHT_TO_DEATH: "徹底抗戦 (講和なし)",
+		INAUGURATE: "戦争を開始",
 		START_WAR: "戦争を開始",
 
 		POLITICAL: "政治地図",
 		ARROWS: "進撃矢印",
 
-		GOD: "神",
 		DIPLOMACY: "外交",
 		RESTART: "再起動",
 		UNITS: "部隊",
@@ -402,11 +404,20 @@ export const TRANSLATIONS = {
 		UNIT_MIN: "100 (Mínimo)",
 		UNIT_STD: "250 (Estándar)",
 		UNIT_WAR: "500 (Guerra)",
-		UNIT_STRESS: "1000 (Estrés Máximo)",
+		UNIT_STRESS: "1000 (Máximo)",
 
 		BG_VOLUME: "Volumen Música",
 
-		HIDE_UNITS: "Ocultar Unidades",
+		HIDE_UNITS: "Mostrar unidades",
+		SHOW_UNITS: "Mostrar unidades",
+		SHOW_MOUNTAINS: "Mostrar montañas",
+		SHOW_COUNTRY_GRADIENT: "Mostrar degradado de países",
+		ENABLE_HIDDEN_MODIFIERS: "Activar modificadores ocultos",
+		ENABLE_WORLD_REACTIONS: "Activar reacciones mundiales",
+		SHOW_CURVED_LABELS: "Mostrar etiquetas curvas",
+		ENABLE_MISSILES: "Activar misiles y ataques",
+		ENABLE_PUPPETS: "Activar estados títere",
+		PERFORMANCE_MODE: "Modo de rendimiento",
 
 		CONQUEST: "CONQUISTA",
 
@@ -419,10 +430,9 @@ export const TRANSLATIONS = {
 		SYSTEM: "Sistema",
 		ENGINE: "MOTOR",
 
-		STABLE: "CONEXIÓN ESTABLE",
 		LOADING: "Cargando...",
-		GOD_MODE: "MODO DIOS",
-		GOD_ACTIVE: "DIOS ACTIVO",
+		GOD_MODE: "Modo Sandbox",
+		GOD_ACTIVE: "Sandbox Activo",
 		SELECT_P1: "Seleccionar primer país",
 
 		CONFLICT_SETUP: "Configuración del conflicto",
@@ -433,17 +443,13 @@ export const TRANSLATIONS = {
 		SETUP_PROMPT: "Selecciona un bando, luego haz clic en los países del mapa.",
 		STRATEGY: "Estrategia de ataque",
 
-		FIGHT_TO_DEATH: "LUCHA HASTA LA MUERTE (SIN PAZ)",
-		DISABLE_MISSILES: "DESACTIVAR MISILES",
-		DISABLE_MT: "DESACTIVAR MONTAÑAS",
-		DISABLE_PUPPETS: "DESACTIVAR PUPPETS",
-		INAUGURATE: "Inaugurar Conflicto",
+		FIGHT_TO_DEATH: "Lucha hasta el final",
+		INAUGURATE: "Iniciar guerra",
 		START_WAR: "Iniciar guerra",
 
 		POLITICAL: "POLÍTICO",
-		ARROWS: "FLECHAS",
+		ARROWS: "Flechas de avance",
 
-		GOD: "DIOS",
 		DIPLOMACY: "DIPLOMACIA",
 		RESTART: "REINICIAR",
 		UNITS: "UNIDADES",
@@ -503,13 +509,20 @@ export const TRANSLATIONS = {
 		UNIT_MIN: "100 (Mini)",
 		UNIT_STD: "250 (Standard)",
 		UNIT_WAR: "500 (Guerre)",
-		UNIT_STRESS: "1000 (Stress Max)",
+		UNIT_STRESS: "1000 (Maximum)",
 
 		BG_VOLUME: "Volume Musique",
 
-		DISABLE_MT: "Désactiver Montagnes",
-
-		HIDE_UNITS: "Cacher Unités",
+		HIDE_UNITS: "Afficher les unités",
+		SHOW_UNITS: "Afficher les unités",
+		SHOW_MOUNTAINS: "Afficher les montagnes",
+		SHOW_COUNTRY_GRADIENT: "Dégradé des frontières",
+		ENABLE_HIDDEN_MODIFIERS: "Activer les modificateurs cachés",
+		ENABLE_WORLD_REACTIONS: "Activer les réactions mondiales",
+		SHOW_CURVED_LABELS: "Afficher les noms courbés",
+		ENABLE_MISSILES: "Activer les missiles et frappes",
+		ENABLE_PUPPETS: "Activer les États fantoches",
+		PERFORMANCE_MODE: "Mode performance",
 
 		CONQUEST: "CONQUÊTE",
 
@@ -522,10 +535,9 @@ export const TRANSLATIONS = {
 		SYSTEM: "Système",
 		ENGINE: "MOTEUR",
 
-		STABLE: "CONNEXION STABLE",
 		LOADING: "Chargement...",
-		GOD_MODE: "MODE DIEU",
-		GOD_ACTIVE: "DIEU ACTIF",
+		GOD_MODE: "Mode Bac à sable",
+		GOD_ACTIVE: "Bac à sable actif",
 		SELECT_P1: "Choisir le premier pays",
 
 		CONFLICT_SETUP: "Configuration du conflit",
@@ -536,15 +548,13 @@ export const TRANSLATIONS = {
 		SETUP_PROMPT: "Choisissez un camp, puis cliquez sur les pays.",
 		STRATEGY: "Stratégie d'attaque",
 
-		FIGHT_TO_DEATH: "GUERRE À MORT (PAS DE PAIX)",
-		DISABLE_MISSILES: "DÉSACTIVER MISSILES",
-		INAUGURATE: "Inaugurer le Conflit",
+		FIGHT_TO_DEATH: "Guerre jusqu'au bout",
+		INAUGURATE: "Lancer la guerre",
 		START_WAR: "Lancer la guerre",
 
 		POLITICAL: "POLITIQUE",
-		ARROWS: "FLÈCHES",
+		ARROWS: "Flèches d'avance",
 
-		GOD: "DIEU",
 		DIPLOMACY: "DIPLOMATIE",
 		RESTART: "REDÉMARRER",
 		UNITS: "UNITÉS",
@@ -604,13 +614,20 @@ export const TRANSLATIONS = {
 		UNIT_MIN: "100 (Min)",
 		UNIT_STD: "250 (Standard)",
 		UNIT_WAR: "500 (Krieg)",
-		UNIT_STRESS: "1000 (Stress)",
+		UNIT_STRESS: "1000 (Maximum)",
 
 		BG_VOLUME: "Musiklautstärke",
 
-		DISABLE_MT: "Berge deaktivieren",
-
-		HIDE_UNITS: "Einheiten verbergen",
+		HIDE_UNITS: "Einheiten anzeigen",
+		SHOW_UNITS: "Einheiten anzeigen",
+		SHOW_MOUNTAINS: "Berge anzeigen",
+		SHOW_COUNTRY_GRADIENT: "Länder-Farbverlauf anzeigen",
+		ENABLE_HIDDEN_MODIFIERS: "Versteckte Modifikatoren aktivieren",
+		ENABLE_WORLD_REACTIONS: "Weltreaktionen aktivieren",
+		SHOW_CURVED_LABELS: "Gebogene Ländernamen anzeigen",
+		ENABLE_MISSILES: "Raketen und Angriffe aktivieren",
+		ENABLE_PUPPETS: "Marionettenstaaten aktivieren",
+		PERFORMANCE_MODE: "Leistungsmodus",
 
 		CONQUEST: "EROBERUNG",
 
@@ -623,10 +640,9 @@ export const TRANSLATIONS = {
 		SYSTEM: "System",
 		ENGINE: "ENGINE",
 
-		STABLE: "VERBINDUNG STABIL",
 		LOADING: "Laden...",
-		GOD_MODE: "GOTT-MODUS",
-		GOD_ACTIVE: "GOTT AKTIV",
+		GOD_MODE: "Sandbox-Modus",
+		GOD_ACTIVE: "Sandbox aktiv",
 		SELECT_P1: "Erstes Land wählen",
 
 		CONFLICT_SETUP: "Konflikt-Setup",
@@ -637,15 +653,13 @@ export const TRANSLATIONS = {
 		SETUP_PROMPT: "Seite wählen, dann Länder auf Karte anklicken.",
 		STRATEGY: "Strategie",
 
-		FIGHT_TO_DEATH: "KAMPF BIS ZUM TOD (KEIN FRIEDEN)",
-		DISABLE_MISSILES: "RAKETEN DEAKTIVIEREN",
-		INAUGURATE: "Konflikt eröffnen",
+		FIGHT_TO_DEATH: "Kampf bis zum Ende",
+		INAUGURATE: "Krieg starten",
 		START_WAR: "Krieg starten",
 
 		POLITICAL: "POLITISCH",
-		ARROWS: "PFEILE",
+		ARROWS: "Vormarschpfeile",
 
-		GOD: "GOTT",
 		DIPLOMACY: "DIPLOMATIE",
 		RESTART: "NEUSTART",
 		UNITS: "EINHEITEN",
@@ -705,13 +719,20 @@ export const TRANSLATIONS = {
 		UNIT_MIN: "100 (Mínimo)",
 		UNIT_STD: "250 (Padrão)",
 		UNIT_WAR: "500 (Guerra)",
-		UNIT_STRESS: "1000 (Stress)",
+		UNIT_STRESS: "1000 (Máximo)",
 
 		BG_VOLUME: "Volume da Música",
 
-		DISABLE_MT: "Desativar Montanhas",
-
-		HIDE_UNITS: "Ocultar Unidades",
+		HIDE_UNITS: "Mostrar unidades",
+		SHOW_UNITS: "Mostrar unidades",
+		SHOW_MOUNTAINS: "Mostrar montanhas",
+		SHOW_COUNTRY_GRADIENT: "Mostrar gradiente dos países",
+		ENABLE_HIDDEN_MODIFIERS: "Ativar modificadores ocultos",
+		ENABLE_WORLD_REACTIONS: "Ativar reações mundiais",
+		SHOW_CURVED_LABELS: "Mostrar rótulos curvados",
+		ENABLE_MISSILES: "Ativar mísseis e ataques",
+		ENABLE_PUPPETS: "Ativar estados fantoches",
+		PERFORMANCE_MODE: "Modo de desempenho",
 
 		CONQUEST: "CONQUISTA",
 
@@ -724,10 +745,9 @@ export const TRANSLATIONS = {
 		SYSTEM: "Sistema",
 		ENGINE: "MOTOR",
 
-		STABLE: "CONEXÃO ESTÁVEL",
 		LOADING: "Carregando...",
-		GOD_MODE: "MODO DEUS",
-		GOD_ACTIVE: "DEUS ATIVO",
+		GOD_MODE: "Modo Sandbox",
+		GOD_ACTIVE: "Sandbox Ativo",
 		SELECT_P1: "Escolha o primeiro país",
 
 		CONFLICT_SETUP: "Configuração do Conflito",
@@ -738,15 +758,13 @@ export const TRANSLATIONS = {
 		SETUP_PROMPT: "Escolha um lado e clique nos países do mapa.",
 		STRATEGY: "Estratégia de Ataque",
 
-		FIGHT_TO_DEATH: "LUTA ATÉ A MORTE (SEM PAZ)",
-		DISABLE_MISSILES: "DESATIVAR MÍSSEIS",
-		INAUGURATE: "Inaugurar Conflito",
+		FIGHT_TO_DEATH: "Guerra até o fim",
+		INAUGURATE: "Iniciar guerra",
 		START_WAR: "Iniciar guerra",
 
 		POLITICAL: "POLÍTICO",
-		ARROWS: "SETAS",
+		ARROWS: "Setas de avanço",
 
-		GOD: "DEUS",
 		DIPLOMACY: "DIPLOMACIA",
 		RESTART: "REINICIAR",
 		UNITS: "UNIDADES",
