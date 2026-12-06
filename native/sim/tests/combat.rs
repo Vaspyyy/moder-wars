@@ -270,8 +270,8 @@ fn cities_are_harder_to_take() {
     let lviv = s
         .cities
         .iter()
-        .find(|c| c.name == "Lvov")
-        .expect("Lviv (spelled Lvov in the data)");
+        .find(|c| c.name == "Lviv")
+        .expect("Lviv in 2026 scenario");
     let in_city = cell(s, lviv.lng, lviv.lat);
     let in_open = cell(s, 25.55, 49.25);
     let mut morale = Vec::new();
