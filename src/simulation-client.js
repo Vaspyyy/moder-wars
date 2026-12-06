@@ -917,6 +917,8 @@ export function createSimulationClient(
 					const meta = runtime.countryMetadata?.[id - 1];
 					return meta?.pop || meta?.basePop || 0;
 				},
+				isoOf: (id) => runtime.countryMetadata?.[id - 1]?.iso2 || "",
+				peaceStyle: runtime.peaceStyle || "balanced",
 				canLiberate: (id) => Boolean(runtime.countryMetadata?.[id - 1]?.name),
 				regionOfCell,
 				regionNames,

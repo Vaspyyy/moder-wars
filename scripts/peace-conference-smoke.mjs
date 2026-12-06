@@ -3,6 +3,7 @@ import {
 	DMZ_WIDTH,
 	describeClauses,
 	describeClausesSummarized,
+	normalizePeaceStyle,
 	releaseDemilitarizedZones,
 	runPeaceConference,
 	TREATY_NEGOTIATED,
@@ -58,6 +59,7 @@ const count = (arr, fn) => {
 const base = {
 	gridWidth: W,
 	gridHeight: H,
+	peaceStyle: "puppets",
 	isHostile: (a, b) => a !== b,
 	popOf: (id) => pops[id] || 0,
 };
@@ -568,6 +570,7 @@ function connectedComponents(grid, land, w, h) {
 			gridWidth: gw,
 			gridHeight: gh,
 			gridRes: 2.5,
+			peaceStyle: "puppets",
 			isHostile: (a, b) => a !== b,
 			popOf: (id) => (id === 8 ? 2_000_000 : 144_000_000),
 			combatants: [
@@ -755,6 +758,153 @@ function connectedComponents(grid, land, w, h) {
 	}
 }
 
+// --- 11. Smart Balanced & Conquest peace styles (reunification, compact conquest, partial territorial wars, coalition partition)
+{
+	assert.equal(normalizePeaceStyle("CONQUEST"), "conquest");
+	assert.equal(normalizePeaceStyle("puppets"), "puppets");
+	assert.equal(normalizePeaceStyle("bogus"), "balanced");
+
+	// 11a. Divided-nation reunification (South Korea defeats North Korea -> full annexation, 0 puppets)
+	const korea = world((x) => (x < 30 ? 1 : 2));
+	for (let i = 0; i < korea.ctrl.length; i++) {
+		if (korea.ctrl[i] === 2) korea.occ[i] = 1;
+	}
+	const kRes = runPeaceConference({
+		...korea,
+		gridWidth: W,
+		gridHeight: H,
+		gridRes: 0.15,
+		peaceStyle: "balanced",
+		isHostile: (a, b) => a !== b,
+		popOf: (id) => (id === 1 ? 51_000_000 : 26_000_000),
+		isoOf: (id) => (id === 1 ? "KR" : "KP"),
+		combatants: [
+			{ id: 1, side: 0 },
+			{ id: 2, side: 1 },
+		],
+		capitulated: new Set([2]),
+		winnerSide: 0,
+		treatyType: TREATY_VICTORY,
+	});
+	assert.equal(
+		kRes.puppets.length,
+		0,
+		"NK vs SK reunification must not create a puppet",
+	);
+	assert.equal(
+		count(kRes.finalOwner, (v) => v === 2),
+		0,
+		"SK outright annexes capitulated NK",
+	);
+	assert.ok(
+		kRes.clauses.some(
+			(c) => c.type === "annex" && c.winner === 1 && c.loser === 2,
+		),
+	);
+
+	// 11b. Stronger power conquers compact/medium nation (Japan invades South Korea across sea, pop 51M -> annexed in balanced!)
+	const jpKr = world((x) => (x < 28 ? 1 : x < 32 ? 0 : 2), 60, 20);
+	for (let i = 0; i < jpKr.ctrl.length; i++) {
+		if (jpKr.ctrl[i] === 0) jpKr.land[i] = 0;
+		if (jpKr.ctrl[i] === 2) jpKr.occ[i] = 1;
+	}
+	const jpRes = runPeaceConference({
+		...jpKr,
+		gridWidth: 60,
+		gridHeight: 20,
+		gridRes: 0.15,
+		peaceStyle: "balanced",
+		isHostile: (a, b) => a !== b,
+		popOf: (id) => (id === 1 ? 123_000_000 : 51_000_000),
+		isoOf: (id) => (id === 1 ? "JP" : "KR"),
+		combatants: [
+			{ id: 1, side: 0 },
+			{ id: 2, side: 1 },
+		],
+		capitulated: new Set([2]),
+		winnerSide: 0,
+		treatyType: TREATY_VICTORY,
+	});
+	assert.equal(
+		jpRes.puppets.length,
+		0,
+		"Japan overrunning Korea annexes instead of puppetting",
+	);
+	assert.equal(
+		count(jpRes.finalOwner, (v) => v === 2),
+		0,
+	);
+
+	// 11c. Partial territorial victory (58% occupied, NOT capitulated) -> cedes occupied land, stays independent (no auto-puppet!)
+	const partial = world((x) => (x < 20 ? 1 : 2));
+	for (let y = 0; y < H; y++) {
+		for (let x = 20; x < 43; x++) partial.occ[y * W + x] = 1;
+	}
+	const pRes = runPeaceConference({
+		...partial,
+		gridWidth: W,
+		gridHeight: H,
+		peaceStyle: "balanced",
+		isHostile: (a, b) => a !== b,
+		popOf: () => 50_000_000,
+		combatants: [
+			{ id: 1, side: 0 },
+			{ id: 2, side: 1 },
+		],
+		capitulated: new Set(),
+		winnerSide: 0,
+		treatyType: TREATY_VICTORY,
+	});
+	assert.equal(
+		pRes.puppets.length,
+		0,
+		"non-capitulated partial victory must NOT auto-puppet",
+	);
+	const taken = count(
+		pRes.finalOwner,
+		(v, i) => v === 1 && partial.prewar[i] === 2,
+	);
+	assert.ok(taken > 0, "winner takes contiguous occupied border regions");
+	assert.ok(
+		count(pRes.finalOwner, (v) => v === 2) > 0,
+		"loser survives independently",
+	);
+
+	// 11d. Conquest mode annexes giant powers outright and cleanly partitions multi-victor conquests
+	const coal = world((x) => (x < 15 ? 1 : x >= 45 ? 3 : 2));
+	for (let y = 0; y < H; y++) {
+		for (let x = 15; x < 30; x++) coal.occ[y * W + x] = 1;
+		for (let x = 30; x < 45; x++) coal.occ[y * W + x] = 3;
+	}
+	const cRes = runPeaceConference({
+		...coal,
+		gridWidth: W,
+		gridHeight: H,
+		peaceStyle: "conquest",
+		isHostile: (a, b) => a !== b,
+		popOf: () => 120_000_000,
+		combatants: [
+			{ id: 1, side: 0 },
+			{ id: 3, side: 0 },
+			{ id: 2, side: 1 },
+		],
+		capitulated: new Set([2]),
+		winnerSide: 0,
+		treatyType: TREATY_VICTORY,
+	});
+	assert.equal(cRes.puppets.length, 0, "conquest style never creates puppets");
+	assert.equal(
+		count(cRes.finalOwner, (v) => v === 2),
+		0,
+		"capitulated foe fully partitioned",
+	);
+	assert.ok(
+		count(cRes.finalOwner, (v, i) => v === 1 && coal.prewar[i] === 2) > 100 &&
+			count(cRes.finalOwner, (v, i) => v === 3 && coal.prewar[i] === 2) > 100,
+		"both victors keep substantial occupied regions in coalition conquest",
+	);
+}
+
 console.log(
-	"Peace conference: puppets with capital/heartland protection, Tier 1/2/3 regions, war-score bidding, coastal contiguity, cos(lat) weighting, border-gore sanitizer, DMZs, and summarized clauses passed",
+	"Peace conference: puppets with capital/heartland protection, Tier 1/2/3 regions, war-score bidding, coastal contiguity, cos(lat) weighting, border-gore sanitizer, DMZs, summarized clauses, smart balanced & conquest modes passed",
 );

@@ -5132,9 +5132,17 @@ body.timelapse-active #game-status {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	gap: 8px;
+	flex-wrap: wrap;
+	gap: 6px;
 	padding-bottom: 6px;
 	border-bottom: 1px solid rgba(196, 166, 102, 0.2);
+}
+
+.wa-toolbar-controls {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	margin-left: auto;
 }
 
 .wa-summary-copy {
@@ -5145,8 +5153,8 @@ body.timelapse-active #game-status {
 
 .wa-pace-select {
 	font-family: inherit;
-	font-size: 11px;
-	padding: 2px 6px;
+	font-size: 10.5px;
+	padding: 2px 5px;
 	color: #f2e6c8;
 	background: rgba(12, 15, 20, 0.9);
 	border: 1px solid rgba(196, 166, 102, 0.42);
