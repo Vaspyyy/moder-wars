@@ -81,6 +81,11 @@ export const SETTING_DEFINITIONS = Object.freeze([
 	},
 	{ id: "pause-on-news-checkbox", key: "mw_pause_on_news", fallback: false },
 	{
+		id: "live-world-pace-select",
+		key: "mw_live_world_pace",
+		fallback: "balanced",
+	},
+	{
 		id: "disable-auto-fullscreen-checkbox",
 		key: "mw_disable_fullscreen",
 		fallback: false,

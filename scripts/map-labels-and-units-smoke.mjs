@@ -12,7 +12,9 @@ import {
 import { decodeScenarioBinary } from "../src/scenario-codec.js";
 
 const { MapCamera } = await import("../src/map-camera.ts");
-const { WebGLMapRenderer } = await import("../src/webgl-map-renderer.ts");
+const { computePuppetRgba, WebGLMapRenderer } = await import(
+	"../src/webgl-map-renderer.ts"
+);
 
 // --- 1. Scenario capital & Ukrainian city spelling verification (world-map-2026-v3.mwsc.gz)
 {
@@ -921,6 +923,99 @@ function makeCanvasCtx() {
 		globalThis.fetch = origFetch;
 		globalThis.Path2D = origPath2D;
 	}
+}
+
+// --- 9. Antimeridian / overseas label anchor regression (never label France as USA!)
+{
+	const rendererSrc = readFileSync(
+		new URL("../src/renderer.js", import.meta.url),
+		"utf8",
+	);
+	const fnStart = rendererSrc.indexOf("function computeLabelAnchors(");
+	const fnEnd = rendererSrc.indexOf("\nconst ControlMapLayer =", fnStart);
+	assert.ok(fnStart >= 0 && fnEnd > fnStart, "found computeLabelAnchors");
+	const computeLabelAnchors = vm.runInNewContext(
+		`(${rendererSrc.slice(fnStart, fnEnd)})`,
+	);
+
+	const W = 360;
+	const H = 180;
+	const res = 1.0;
+	const grid = new Uint16Array(W * H);
+	const land = new Uint8Array(W * H);
+	// Country 1 (USA-like): big homeland at x=55..110 (lng -125..-70), y=120..142 (lat +30..+52)
+	// plus tiny overseas/Aleutian cells at x=0..2 (lng -180) and x=358..359 (lng +179)
+	for (let y = 120; y < 142; y++) {
+		for (let x = 55; x < 110; x++) {
+			grid[y * W + x] = 1;
+			land[y * W + x] = 1;
+		}
+	}
+	for (let y = 138; y < 141; y++) {
+		for (const x of [0, 1, 358, 359]) {
+			grid[y * W + x] = 1;
+			land[y * W + x] = 1;
+		}
+	}
+	// Extra remote overseas cell in East Asia pulling global centroid off homeland (C-shape/gap)
+	for (let y = 125; y < 130; y++) {
+		for (let x = 310; x < 340; x++) {
+			grid[y * W + x] = 1;
+			land[y * W + x] = 1;
+		}
+	}
+	// Country 2 (France-like): right on prime meridian x=176..186 (lng -4..+6), y=132..142 (lat +42..+52)
+	for (let y = 132; y < 142; y++) {
+		for (let x = 176; x < 186; x++) {
+			grid[y * W + x] = 2;
+			land[y * W + x] = 1;
+		}
+	}
+	// Country 3 (concave C-shape): centroid falls in empty water; must snap onto owned land
+	for (let y = 40; y < 70; y++) {
+		for (let x = 200; x < 204; x++) {
+			grid[y * W + x] = 3;
+			land[y * W + x] = 1;
+		}
+	}
+	for (let x = 200; x < 224; x++) {
+		for (const y of [40, 41, 42, 67, 68, 69]) {
+			grid[y * W + x] = 3;
+			land[y * W + x] = 1;
+		}
+	}
+
+	const anchors = computeLabelAnchors(grid, null, land, W, H, false, res, 4);
+	const a1 = anchors.find((a) => a.id === 1);
+	const a2 = anchors.find((a) => a.id === 2);
+	const a3 = anchors.find((a) => a.id === 3);
+	assert.ok(a1 && a2 && a3, "all three countries anchored");
+	assert.ok(
+		a1.lng >= -125 && a1.lng <= -70 && a1.lat >= 30 && a1.lat <= 52,
+		`multi-hemisphere USA anchor must stay on homeland, got (${a1.lat}, ${a1.lng})`,
+	);
+	assert.ok(
+		Math.abs(a2.lng) <= 6 && a2.lat >= 42 && a2.lat <= 52,
+		`France anchor must stay on France, got (${a2.lat}, ${a2.lng})`,
+	);
+	const c3x = Math.floor(a3.lng + 180);
+	const c3y = Math.floor(a3.lat + 90);
+	assert.equal(
+		grid[c3y * W + c3x],
+		3,
+		`concave country anchor must snap onto an owned cell, got (${a3.lat}, ${a3.lng})`,
+	);
+
+	// Puppet tint stays tightly aligned with master while shifting slightly across sibling IDs
+	const master = [44, 96, 178, 1];
+	const puppet = [210, 40, 40, 1];
+	const t1 = computePuppetRgba(puppet, master, 10);
+	const t2 = computePuppetRgba(puppet, master, 11);
+	assert.ok(
+		t1[2] > t1[0] + 60,
+		`puppet of blue master must stay strongly blue, got ${t1}`,
+	);
+	assert.notDeepEqual(t1, t2, "adjacent puppets get subtle shade separation");
 }
 
 console.log(

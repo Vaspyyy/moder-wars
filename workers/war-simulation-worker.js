@@ -182,8 +182,16 @@ self.onmessage = async ({ data }) => {
 					cmd.pop ?? 0,
 					cmd.manpower ?? 0,
 				);
+			} else if (cmd.type === "SET_HOSTILE") {
+				engine.setHostile(cmd.a ?? 0, cmd.b ?? 0, cmd.hostile !== false);
+			} else if (cmd.type === "SET_PERSISTENT_MODE") {
+				engine.setPersistentMode(Boolean(cmd.enabled));
+			} else if (cmd.type === "SETTLE_SIDES") {
+				engine.settleSides(cmd.sideMask ?? 0, cmd.ownerPairs || null);
+				pendingFullSync = true;
 			}
 			publish(true);
+			schedule();
 		} else if (data.type === "HANDOFF") {
 			stopLoop();
 			clock?.configure({ paused: true });

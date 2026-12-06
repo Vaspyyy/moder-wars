@@ -47,6 +47,7 @@ const checks = [
 	"format-and-grammar",
 	"hud-chrome",
 	"map-labels-and-units",
+	"live-world",
 ];
 // Smokes run elsewhere: this runner, module-graph (below, needs a flag) and
 // build-output (needs dist/, run by `npm run check` after the build).

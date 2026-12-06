@@ -153,8 +153,11 @@ function boxesOverlap(a, b) {
 }
 
 /**
- * Compute lightweight visual anchors and principal axes for country labels in a single strided scan (~1 ms).
- * Replaces the legacy 1.5s multi-million-cell BFS region flood-fill.
+ * Compute visual anchors and principal axes for country labels from each country's
+ * largest 8-connected contiguous landmass on a strided sample grid (~2-3 ms).
+ * Unwraps longitudinal coordinates across the antimeridian so multi-hemisphere or
+ * overseas-territory powers (e.g. USA, France, Russia) always label their core
+ * homeland rather than falling back onto a bounding-box midpoint near lng = 0°.
  */
 function computeLabelAnchors(
 	grid,
@@ -168,68 +171,183 @@ function computeLabelAnchors(
 ) {
 	if (!grid || !land || !width || !height) return [];
 	const cap = Math.max(1, maxCountryId + 1);
-	const counts = new Uint32Array(cap);
-	const sumX = new Float64Array(cap);
-	const sumY = new Float64Array(cap);
-	const sumXX = new Float64Array(cap);
-	const sumYY = new Float64Array(cap);
-	const sumXY = new Float64Array(cap);
-	const minX = new Int32Array(cap).fill(width);
-	const maxX = new Int32Array(cap).fill(-1);
-	const minY = new Int32Array(cap).fill(height);
-	const maxY = new Int32Array(cap).fill(-1);
+	const step = width >= 2400 ? 3 : width >= 600 ? 2 : 1;
+	const sw = Math.ceil(width / step);
+	const sh = Math.ceil(height / step);
+	const sampleLen = sw * sh;
+	const wraps = width * res >= 359.5;
 
-	const step = width >= 2400 ? 3 : 2;
-	for (let y = 0; y < height; y += step) {
-		const row = y * width;
-		for (let x = 0; x < width; x += step) {
-			const idx = row + x;
+	const owners = new Uint16Array(sampleLen);
+	for (let sy = 0; sy < sh; sy++) {
+		const fRow = sy * step * width;
+		const sRow = sy * sw;
+		for (let sx = 0; sx < sw; sx++) {
+			const idx = fRow + sx * step;
 			if (land[idx] === 0) continue;
 			let owner = grid[idx];
 			if (isWar && occupier && occupier[idx] > 0) owner = occupier[idx];
-			if (owner <= 0 || owner >= cap) continue;
-			counts[owner]++;
-			sumX[owner] += x;
-			sumY[owner] += y;
-			sumXX[owner] += x * x;
-			sumYY[owner] += y * y;
-			sumXY[owner] += x * y;
-			if (x < minX[owner]) minX[owner] = x;
-			if (x > maxX[owner]) maxX[owner] = x;
-			if (y < minY[owner]) minY[owner] = y;
-			if (y > maxY[owner]) maxY[owner] = y;
+			if (owner > 0 && owner < cap) owners[sRow + sx] = owner;
 		}
 	}
 
-	const anchors = [];
+	const visited = new Uint8Array(sampleLen);
+	const queue = new Int32Array(sampleLen);
+	const unwrapX = new Int32Array(sampleLen);
+	/** @type {Array<any>} */
+	const bestByCountry = new Array(cap);
+	const bestCounts = new Uint32Array(cap);
 	const strideArea = step * step;
-	for (let id = 1; id < cap; id++) {
-		const c = counts[id];
-		if (c === 0) continue;
-		const cx = sumX[id] / c;
-		const cy = sumY[id] / c;
-		// Snap anchor onto an owned cell if centroid fell outside (e.g. concave archipelagos)
-		let gx = Math.min(width - 1, Math.max(0, Math.round(cx)));
+
+	const dirs = [
+		[-1, 0],
+		[1, 0],
+		[0, -1],
+		[0, 1],
+		[-1, -1],
+		[1, -1],
+		[-1, 1],
+		[1, 1],
+	];
+
+	for (let start = 0; start < sampleLen; start++) {
+		const id = owners[start];
+		if (id === 0 || visited[start]) continue;
+
+		const sy0 = Math.floor(start / sw);
+		const sx0 = start - sy0 * sw;
+		visited[start] = 1;
+		queue[0] = start;
+		unwrapX[0] = sx0;
+		let tail = 1;
+
+		for (let head = 0; head < tail; head++) {
+			const u = queue[head];
+			const uy = Math.floor(u / sw);
+			const ux = u - uy * sw;
+			const bux = unwrapX[head];
+			for (let d = 0; d < 8; d++) {
+				const dx = dirs[d][0];
+				const dy = dirs[d][1];
+				const ny = uy + dy;
+				if (ny < 0 || ny >= sh) continue;
+				let nx = ux + dx;
+				if (wraps) {
+					if (nx < 0) nx = sw - 1;
+					else if (nx >= sw) nx = 0;
+				} else if (nx < 0 || nx >= sw) {
+					continue;
+				}
+				const ni = ny * sw + nx;
+				if (visited[ni] || owners[ni] !== id) continue;
+				visited[ni] = 1;
+				queue[tail] = ni;
+				unwrapX[tail] = bux + dx;
+				tail++;
+			}
+		}
+
+		if (tail <= bestCounts[id]) continue;
+		bestCounts[id] = tail;
+
+		const fx0 = sx0 * step;
+		const fy0 = sy0 * step;
+		let sumX = 0;
+		let sumY = 0;
+		let sumXX = 0;
+		let sumYY = 0;
+		let sumXY = 0;
+		let minRx = 0;
+		let maxRx = 0;
+		let minRy = 0;
+		let maxRy = 0;
+
+		for (let k = 0; k < tail; k++) {
+			const cell = queue[k];
+			const cyCell = Math.floor(cell / sw);
+			const rx = unwrapX[k] * step - fx0;
+			const ry = cyCell * step - fy0;
+			sumX += rx;
+			sumY += ry;
+			sumXX += rx * rx;
+			sumYY += ry * ry;
+			sumXY += rx * ry;
+			if (rx < minRx) minRx = rx;
+			if (rx > maxRx) maxRx = rx;
+			if (ry < minRy) minRy = ry;
+			if (ry > maxRy) maxRy = ry;
+		}
+
+		const meanRx = sumX / tail;
+		const meanRy = sumY / tail;
+		const cxUnwrapped = fx0 + meanRx;
+		const cy = fy0 + meanRy;
+
+		let gx = Math.round(cxUnwrapped);
+		gx = wraps
+			? ((gx % width) + width) % width
+			: Math.min(width - 1, Math.max(0, gx));
 		let gy = Math.min(height - 1, Math.max(0, Math.round(cy)));
+
 		const sampleIdx = gy * width + gx;
-		const sampleOwner =
-			isWar && occupier && occupier[sampleIdx] > 0
+		const sampleIsOwned =
+			land[sampleIdx] !== 0 &&
+			(isWar && occupier && occupier[sampleIdx] > 0
 				? occupier[sampleIdx]
-				: grid[sampleIdx];
-		if (sampleOwner !== id) {
-			gx = Math.round((minX[id] + maxX[id]) * 0.5);
-			gy = Math.round((minY[id] + maxY[id]) * 0.5);
+				: grid[sampleIdx]) === id;
+
+		if (!sampleIsOwned) {
+			// Snap to the most-central interior cell inside this exact contiguous component
+			// (never fall back to a global bounding-box midpoint across oceans/antimeridian).
+			let bestScore = Number.POSITIVE_INFINITY;
+			let bestFx = fx0;
+			let bestFy = fy0;
+			for (let k = 0; k < tail; k++) {
+				const cell = queue[k];
+				const syc = Math.floor(cell / sw);
+				const sxc = cell - syc * sw;
+				const rx = unwrapX[k] * step - fx0;
+				const ry = syc * step - fy0;
+				const dx = rx - meanRx;
+				const dy = ry - meanRy;
+				let interior = true;
+				if (syc === 0 || syc === sh - 1) {
+					interior = false;
+				} else {
+					const lx = sxc > 0 ? sxc - 1 : wraps ? sw - 1 : -1;
+					const rxn = sxc + 1 < sw ? sxc + 1 : wraps ? 0 : -1;
+					if (
+						lx < 0 ||
+						rxn < 0 ||
+						owners[syc * sw + lx] !== id ||
+						owners[syc * sw + rxn] !== id ||
+						owners[(syc - 1) * sw + sxc] !== id ||
+						owners[(syc + 1) * sw + sxc] !== id
+					) {
+						interior = false;
+					}
+				}
+				const score = (dx * dx + dy * dy) * (interior ? 0.55 : 1.0);
+				if (score < bestScore) {
+					bestScore = score;
+					bestFx = sxc * step;
+					bestFy = syc * step;
+				}
+			}
+			gx = Math.min(width - 1, Math.max(0, bestFx));
+			gy = Math.min(height - 1, Math.max(0, bestFy));
 		}
 
 		// Second-moment principal axis in conformal (dLng*cos(lat), dLat) degree space.
 		// Negate covXY because grid +y goes North while canvas +y goes South.
 		const centroidLat = (cy + 0.5) * res - 90;
 		const cosLat = Math.max(0.2, Math.cos((centroidLat * Math.PI) / 180));
-		const sx = res * cosLat;
-		const sy = res;
-		const varX = Math.max(0, sumXX[id] / c - cx * cx) * sx * sx;
-		const varY = Math.max(0, sumYY[id] / c - cy * cy) * sy * sy;
-		const covXY = -(sumXY[id] / c - cx * cy) * sx * sy;
+		const sxScale = res * cosLat;
+		const syScale = res;
+		const varX =
+			Math.max(0, sumXX / tail - meanRx * meanRx) * sxScale * sxScale;
+		const varY =
+			Math.max(0, sumYY / tail - meanRy * meanRy) * syScale * syScale;
+		const covXY = -(sumXY / tail - meanRx * meanRy) * sxScale * syScale;
 
 		const trace = varX + varY;
 		const diff = varX - varY;
@@ -252,21 +370,31 @@ function computeLabelAnchors(
 		const fitMajorDeg = 2 / Math.hypot(cosD / aSemi, sinD / bSemi);
 		const fitMinorDeg = 2 / Math.hypot(sinD / aSemi, cosD / bSemi);
 
-		anchors.push({
+		const compMinX = Math.max(0, Math.min(width - 1, fx0 + minRx));
+		const compMaxX = Math.max(0, Math.min(width - 1, fx0 + maxRx));
+		const compMinY = Math.max(0, Math.min(height - 1, fy0 + minRy));
+		const compMaxY = Math.max(0, Math.min(height - 1, fy0 + maxRy));
+
+		bestByCountry[id] = {
 			id,
-			count: c * strideArea,
+			count: tail * strideArea,
 			lat: (gy + 0.5) * res - 90,
 			lng: (gx + 0.5) * res - 180,
-			minLat: minY[id] * res - 90,
-			maxLat: (maxY[id] + 1) * res - 90,
-			minLng: minX[id] * res - 180,
-			maxLng: (maxX[id] + 1) * res - 180,
+			minLat: compMinY * res - 90,
+			maxLat: (compMaxY + 1) * res - 90,
+			minLng: compMinX * res - 180,
+			maxLng: (compMaxX + 1) * res - 180,
 			majorLenDeg,
 			minorLenDeg,
 			fitMajorDeg,
 			fitMinorDeg,
 			angleRad,
-		});
+		};
+	}
+
+	const anchors = [];
+	for (let id = 1; id < cap; id++) {
+		if (bestByCountry[id]) anchors.push(bestByCountry[id]);
 	}
 	anchors.sort((a, b) => b.count - a.count || a.id - b.id);
 	return anchors;
@@ -495,7 +623,15 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 				}
 			}
 			if (frame.units) {
-				this._glRenderer.uploadUnits(frame.units);
+				const liveGarrisons =
+					this._liveWorld?.enabled &&
+					gameMode !== "EDITOR" &&
+					gameMode !== "EDITOR_TEST";
+				this._glRenderer.uploadUnits(
+					liveGarrisons
+						? this._liveWorld.mergeWithWasmUnits(frame.units)
+						: frame.units,
+				);
 			}
 			if (
 				frame.coarseOverlay?.length &&
@@ -524,6 +660,45 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 		this._glRenderer?.clearCoarseOverlay?.();
 		this._gridDirty = true;
 		this._labelsDirty = true;
+	},
+
+	/** Attach the live-world controller so peacetime garrisons and border crises render seamlessly. */
+	setLiveWorldOverlay: function (liveWorldInstance) {
+		this._liveWorld = liveWorldInstance || null;
+		this._invalidLayers |= RENDER_LAYERS.DYNAMIC | RENDER_LAYERS.OVERLAYS;
+	},
+
+	/** Update puppet -> overlord diplomacy map and invalidate the WebGL country palette immediately. */
+	setDiplomacyOverlay: function (overlordByCountry) {
+		this._diplomacyRev = (this._diplomacyRev || 0) + 1;
+		this._paletteDirty = true;
+		this._glRenderer?.setDiplomacyOverlay?.(overlordByCountry);
+		this._invalidLayers |= RENDER_LAYERS.STATIC | RENDER_LAYERS.OVERLAYS;
+	},
+
+	/** Hit-test an active diplomatic crisis flashpoint marker near a clicked coordinate. */
+	findCrisisAtLatLng: function (latlng) {
+		if (!this._map || !latlng || !this._liveWorld?.enabled) return null;
+		const crises = this._liveWorld.getCrises?.() || [];
+		if (!crises.length) return null;
+		const clickPt = this._map.latLngToContainerPoint(
+			mapRuntime.latLng(latlng.lat, latlng.lng),
+		);
+		let best = null;
+		let bestDistSq = 22 * 22;
+		for (const c of crises) {
+			if (!Number.isFinite(c.borderLat) || !Number.isFinite(c.borderLng))
+				continue;
+			const pt = this._map.latLngToContainerPoint(
+				mapRuntime.latLng(c.borderLat, c.borderLng),
+			);
+			const d2 = (pt.x - clickPt.x) ** 2 + (pt.y - clickPt.y) ** 2;
+			if (d2 <= bestDistSq) {
+				bestDistSq = d2;
+				best = c;
+			}
+		}
+		return best;
 	},
 
 	addPocketWipeCallout: function (info) {
@@ -799,7 +974,13 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 			}
 		};
 
-		if (viewMode === "FLAG") {
+		if (
+			viewMode === "FLAG" ||
+			(this._liveWorld?.enabled &&
+				showUnitsVisually &&
+				gameMode !== "EDITOR" &&
+				gameMode !== "EDITOR_TEST")
+		) {
 			for (let i = 0; i < countryMetadata.length; i++) {
 				uploadMeta(countryMetadata[i]);
 			}
@@ -903,10 +1084,19 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 
 		// Sync WebGL2 map state
 		if (this._glRenderer && worldControlMap && landMask && gridWidth > 0) {
+			let puppetHash = 0;
+			if (countryMetadata) {
+				for (let i = 0; i < countryMetadata.length; i++) {
+					const ov = countryMetadata[i]?.overlordId | 0;
+					if (ov > 0) puppetHash = (puppetHash * 31 + (i + 1) * 2048 + ov) | 0;
+				}
+			}
 			const paletteKey = [
 				allianceViewEnabled ? 1 : 0,
 				countryMetadata?.length || 0,
 				this._sideKey,
+				this._diplomacyRev || 0,
+				puppetHash,
 			].join("|");
 			if (this._paletteDirty || this._paletteKey !== paletteKey) {
 				this._paletteKey = paletteKey;
@@ -989,15 +1179,25 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 				this._glRenderer.decayFades(14);
 			}
 
-			// Upload non-WASM units when paused / editor
+			// Upload non-WASM units (standing peacetime garrisons in live mode, or editor units)
 			if (!usingWasmBuffers && !replay) {
-				this._syncEditorUnitsToGpu();
+				if (
+					this._liveWorld?.enabled &&
+					gameMode !== "EDITOR" &&
+					gameMode !== "EDITOR_TEST"
+				) {
+					this._glRenderer.uploadUnits(this._liveWorld.getPackedGarrisons());
+				} else {
+					this._syncEditorUnitsToGpu();
+				}
 			}
 
 			// Upload instanced cities, battles, explosions
 			const zoom = this._map.getZoom();
 			const cityList =
-				isWar && activeTheaterCities?.length ? activeTheaterCities : cities;
+				!this._liveWorld?.enabled && isWar && activeTheaterCities?.length
+					? activeTheaterCities
+					: cities;
 			let battlesBuf = usingWasmBuffers ? this._wasmBattles : null;
 			if (!battlesBuf && activeBattles?.length && !replay) {
 				battlesBuf = new Float32Array(activeBattles.length * 4);
@@ -1247,12 +1447,24 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 				height,
 				isWar,
 				occupiedBoxes,
+				Boolean(this._liveWorld?.enabled),
 			);
 		}
 
 		// Unit cluster stack badges (+N) when zoomed out
 		if (showUnitsVisually && !this._replayView && this._glRenderer) {
 			this._drawUnitStackBadges(ctx, project, zoom, width, height);
+		}
+
+		// Live-world brewing border crisis markers
+		if (
+			!this._replayView &&
+			!cinematicMode &&
+			gameMode !== "EDITOR" &&
+			gameMode !== "EDITOR_TEST" &&
+			this._liveWorld?.enabled
+		) {
+			this._drawCrisisMarkers(ctx, project, zoom, width, height);
 		}
 
 		// Theater frontline strength plaques when zoomed out (hide noisy 1K pills at tactical zoom)
@@ -1267,7 +1479,21 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 			);
 		}
 
-		// Floating Pocket Wipe operational callouts
+		// Subtle live rings around active cut-off pockets currently closing
+		if (isWar && showUnitsVisually && usingWasmBuffers && !cinematicMode) {
+			const hasActivePocket = this._drawActivePocketMarkers(
+				ctx,
+				project,
+				zoom,
+				width,
+				height,
+			);
+			if (hasActivePocket && !this._disposed) {
+				this.requestRender(RENDER_LAYERS.OVERLAYS);
+			}
+		}
+
+		// Floating Pocket Wipe operational callouts (pinned directly to pocket ground zero)
 		if (isWar && this._pocketCallouts?.length) {
 			const stillAlive = this._drawPocketCallouts(ctx, project, width, height);
 			if (stillAlive && !this._disposed) {
@@ -1280,6 +1506,87 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 			this.drawCasualtiesOnCanvas(ctx);
 		}
 
+		ctx.restore();
+	},
+
+	_drawCrisisMarkers: function (ctx, project, zoom, width, height) {
+		const crises = this._liveWorld?.getCrises?.();
+		if (!crises?.length) return;
+		const now = performance.now();
+		const pulse = 0.5 + 0.5 * Math.sin(now * 0.0045);
+		ctx.save();
+		for (const c of crises) {
+			if (!Number.isFinite(c.borderLat) || !Number.isFinite(c.borderLng))
+				continue;
+			const pt = project(c.borderLat, c.borderLng);
+			if (pt.x < -80 || pt.x > width + 80 || pt.y < -80 || pt.y > height + 80) {
+				continue;
+			}
+			const isUltimatum = c.stage === "ULTIMATUM";
+			const isBuildup = c.stage === "BUILDUP";
+			const pct = Math.max(0, Math.min(1, (c.progress || 0) / 100));
+			const strokeCol = isUltimatum
+				? "rgba(236, 98, 64, 0.95)"
+				: isBuildup
+					? "rgba(232, 178, 66, 0.92)"
+					: "rgba(212, 184, 118, 0.78)";
+			const glowCol = isUltimatum
+				? `rgba(236, 98, 64, ${0.14 + pulse * 0.22})`
+				: `rgba(232, 178, 66, ${0.1 + pulse * 0.16})`;
+
+			// Outer pulsing tension halo
+			const r = isUltimatum ? 13 : 11;
+			ctx.beginPath();
+			ctx.arc(pt.x, pt.y, r + 4 + pulse * 5, 0, Math.PI * 2);
+			ctx.fillStyle = glowCol;
+			ctx.fill();
+
+			// Dark brass circular plate
+			ctx.beginPath();
+			ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+			ctx.fillStyle = "rgba(18, 20, 24, 0.88)";
+			ctx.fill();
+			ctx.lineWidth = 1.4;
+			ctx.strokeStyle = "rgba(196, 166, 102, 0.45)";
+			ctx.stroke();
+
+			// Escalation progress ring
+			ctx.beginPath();
+			ctx.arc(
+				pt.x,
+				pt.y,
+				r - 0.5,
+				-Math.PI / 2,
+				-Math.PI / 2 + pct * Math.PI * 2,
+			);
+			ctx.lineWidth = 2.4;
+			ctx.strokeStyle = strokeCol;
+			ctx.stroke();
+
+			// Crisp exclamation/flashpoint glyph inside
+			ctx.fillStyle = isUltimatum ? "#ffd7cc" : "#f4e2b8";
+			ctx.font = "700 11px 'IBM Plex Mono', monospace";
+			ctx.textAlign = "center";
+			ctx.textBaseline = "middle";
+			ctx.fillText("!", pt.x, pt.y + 0.5);
+
+			// Compact caption below when zoomed in or at ultimatum stage
+			if (zoom >= 3.2 || isUltimatum) {
+				const tag = `${c.aggressorName}–${c.targetName} ${Math.round(pct * 100)}%`;
+				ctx.font = "600 10px 'Inter', system-ui, sans-serif";
+				const tw = ctx.measureText(tag).width + 10;
+				const py = pt.y + r + 11;
+				ctx.fillStyle = "rgba(14, 16, 20, 0.84)";
+				ctx.strokeStyle = strokeCol;
+				ctx.lineWidth = 1;
+				ctx.beginPath();
+				ctx.roundRect(pt.x - tw * 0.5, py - 8, tw, 16, 3);
+				ctx.fill();
+				ctx.stroke();
+				ctx.fillStyle = "#efe6d0";
+				ctx.fillText(tag, pt.x, py + 0.5);
+			}
+		}
 		ctx.restore();
 	},
 
@@ -1392,9 +1699,94 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 		ctx.restore();
 	},
 
+	_drawActivePocketMarkers: function (ctx, project, zoom, width, height) {
+		const f32 = this._wasmUnits;
+		if (!f32?.length) return false;
+		const u32 = new Uint32Array(f32.buffer, f32.byteOffset, f32.length);
+		/** @type {Array<{ side: number, sx: number, sy: number, count: number, r: number }>} */
+		const clusters = [];
+		const mergeDistSq = 46 * 46;
+		for (let i = 0; i + 5 < f32.length; i += 6) {
+			const meta = u32[i + 4];
+			const side = (meta >>> 16) & 0xf;
+			if (side === 15) continue;
+			const flags = meta >>> 20;
+			// Require UNIT_FLAG_ENCIRCLED (2) and not UNIT_FLAG_AT_SEA (1)
+			if ((flags & 2) === 0 || (flags & 1) !== 0) continue;
+			const p = project(f32[i + 3], f32[i + 2]);
+			if (p.x < -60 || p.x > width + 60 || p.y < -60 || p.y > height + 60) {
+				continue;
+			}
+			let hit = null;
+			for (let c = 0; c < clusters.length; c++) {
+				const cl = clusters[c];
+				if (cl.side !== side) continue;
+				const cx = cl.sx / cl.count;
+				const cy = cl.sy / cl.count;
+				const dx = p.x - cx;
+				const dy = p.y - cy;
+				if (dx * dx + dy * dy <= mergeDistSq) {
+					hit = cl;
+					break;
+				}
+			}
+			if (hit) {
+				hit.sx += p.x;
+				hit.sy += p.y;
+				hit.count++;
+				const cx = hit.sx / hit.count;
+				const cy = hit.sy / hit.count;
+				hit.r = Math.min(
+					44,
+					Math.max(hit.r, Math.hypot(p.x - cx, p.y - cy) + 12),
+				);
+			} else if (clusters.length < 18) {
+				clusters.push({ side, sx: p.x, sy: p.y, count: 1, r: 15 });
+			}
+		}
+		const visible = clusters.filter((c) => c.count >= 2);
+		if (!visible.length) return false;
+		const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.0055);
+		ctx.save();
+		ctx.textAlign = "center";
+		ctx.textBaseline = "middle";
+		ctx.font = '800 8.5px "JetBrains Mono", ui-monospace, monospace';
+		for (const cl of visible) {
+			const cx = cl.sx / cl.count;
+			const cy = cl.sy / cl.count;
+			const rad = cl.r + pulse * 3;
+			ctx.beginPath();
+			ctx.setLineDash([4, 3]);
+			ctx.strokeStyle = `rgba(232, 92, 68, ${0.52 + pulse * 0.34})`;
+			ctx.lineWidth = 1.4;
+			ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+			ctx.stroke();
+			ctx.setLineDash([]);
+			if (cl.count >= 3 && zoom >= 3.2) {
+				const tag = `CUT OFF (${cl.count})`;
+				const tw = ctx.measureText(tag).width + 10;
+				const ty = cy - rad - 8;
+				ctx.fillStyle = "rgba(42, 13, 14, 0.86)";
+				ctx.fillRect(Math.round(cx - tw * 0.5), Math.round(ty - 7), tw, 14);
+				ctx.strokeStyle = "rgba(232, 148, 86, 0.72)";
+				ctx.lineWidth = 1;
+				ctx.strokeRect(
+					Math.round(cx - tw * 0.5) + 0.5,
+					Math.round(ty - 7) + 0.5,
+					tw - 1,
+					13,
+				);
+				ctx.fillStyle = "#f9d6b2";
+				ctx.fillText(tag, cx, ty + 0.5);
+			}
+		}
+		ctx.restore();
+		return true;
+	},
+
 	_drawPocketCallouts: function (ctx, project, width, height) {
 		const now = performance.now();
-		const durationMs = 4200;
+		const durationMs = 4600;
 		const kept = [];
 		ctx.save();
 		ctx.textAlign = "center";
@@ -1408,24 +1800,56 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 			kept.push(c);
 
 			const p = project(c.lat, c.lng);
-			if (p.x < -120 || p.x > width + 120 || p.y < -60 || p.y > height + 60) {
+			if (p.x < -140 || p.x > width + 140 || p.y < -80 || p.y > height + 80) {
 				continue;
 			}
 			const t = age / durationMs;
 			const alpha =
-				t < 0.1 ? t / 0.1 : t > 0.72 ? Math.max(0, (1 - t) / 0.28) : 1;
-			const riseY = p.y - 26 - t * 38;
+				t < 0.08 ? t / 0.08 : t > 0.76 ? Math.max(0, (1 - t) / 0.24) : 1;
 			const capturedLabel =
 				c.capturedMen >= 1_000_000
 					? `${(c.capturedMen / 1_000_000).toFixed(1)}M`
 					: `${(c.capturedMen / 1000).toFixed(1)}K`;
 			const text = `POCKET WIPED · ${capturedLabel} CAPTURED`;
 			const tw = ctx.measureText(text).width + 20;
-			const bh = 22;
+			const bh = 21;
+			// Anchor tightly above the exact pocket coordinate (tiny gentle settle instead of drifting far away)
+			const anchorY = p.y - 22 - Math.min(6, t * 8);
 			const bx = Math.round(p.x - tw * 0.5);
-			const by = Math.round(riseY - bh * 0.5);
+			const by = Math.round(anchorY - bh * 0.5);
 
 			ctx.globalAlpha = alpha;
+
+			// Expanding shockwave ring pinned on pocket ground zero (p.x, p.y)
+			const ringPhase = (age % 1400) / 1400;
+			ctx.beginPath();
+			ctx.strokeStyle = `rgba(232, 92, 68, ${(1 - ringPhase) * 0.85})`;
+			ctx.lineWidth = 1.6;
+			ctx.arc(p.x, p.y, 6 + ringPhase * 22, 0, Math.PI * 2);
+			ctx.stroke();
+
+			// Crisp ground-zero diamond pin
+			ctx.beginPath();
+			ctx.moveTo(p.x, p.y - 4.5);
+			ctx.lineTo(p.x + 4.5, p.y);
+			ctx.lineTo(p.x, p.y + 4.5);
+			ctx.lineTo(p.x - 4.5, p.y);
+			ctx.closePath();
+			ctx.fillStyle = "#c83b3b";
+			ctx.fill();
+			ctx.strokeStyle = "#f7e7be";
+			ctx.lineWidth = 1.1;
+			ctx.stroke();
+
+			// Short leader stem + downward pointer connecting badge straight to ground zero
+			const badgeBottom = by + bh;
+			ctx.beginPath();
+			ctx.moveTo(p.x, badgeBottom);
+			ctx.lineTo(p.x, p.y - 4.5);
+			ctx.strokeStyle = "#e0b65c";
+			ctx.lineWidth = 1.15;
+			ctx.stroke();
+
 			ctx.fillStyle = "rgba(38, 12, 14, 0.94)";
 			ctx.fillRect(bx, by, tw, bh);
 			ctx.strokeStyle = "#e0b65c";
@@ -1434,7 +1858,7 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 			ctx.fillStyle = "#c83b3b";
 			ctx.fillRect(bx + 1, by + 1, 3, bh - 2);
 			ctx.fillStyle = "#f7e7be";
-			ctx.fillText(text, p.x + 1, riseY + 0.5);
+			ctx.fillText(text, p.x + 1, anchorY + 0.5);
 		}
 		ctx.restore();
 		this._pocketCallouts = kept;
@@ -1846,9 +2270,12 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 		height,
 		isWar,
 		occupiedBoxes = [],
+		showAllCities = false,
 	) => {
 		const list =
-			isWar && activeTheaterCities?.length ? activeTheaterCities : cities;
+			!showAllCities && isWar && activeTheaterCities?.length
+				? activeTheaterCities
+				: cities;
 		const displayFont = getMapFontFamily("display");
 		const uiFont = getMapFontFamily("ui");
 		const seenNames = new Set();
@@ -2289,4 +2716,4 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 	},
 });
 
-export { ControlMapLayer, RENDER_LAYERS };
+export { ControlMapLayer, computeLabelAnchors, RENDER_LAYERS };

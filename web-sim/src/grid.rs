@@ -150,6 +150,79 @@ impl Grid {
         idx < self.flags.len() && (self.flags[idx] & FLAG_LAND) != 0
     }
 
+    /// True if adjacent coarse blocks `(ux, uy)` and `(nx, ny)` (step `(dx, dy)` in `{-1,0,1}`)
+    /// share at least one touching pair of fine-grid land cells along their boundary.
+    /// Prevents 4x downsampled coastal islands across 1-3 cell straits from posing as dry-land bridges.
+    #[inline]
+    pub fn coarse_pair_has_land_bridge(
+        &self,
+        ux: usize,
+        uy: usize,
+        nx: usize,
+        ny: usize,
+        dx: isize,
+        dy: isize,
+    ) -> bool {
+        let w = self.width;
+        let h = self.height;
+        if w == 0 || h == 0 {
+            return false;
+        }
+        let u_x0 = ux << COARSE_SHIFT;
+        let u_y0 = uy << COARSE_SHIFT;
+        let u_x1 = (u_x0 + COARSE_SIZE).min(w);
+        let u_y1 = (u_y0 + COARSE_SIZE).min(h);
+        let n_x0 = nx << COARSE_SHIFT;
+        let n_y0 = ny << COARSE_SHIFT;
+        let n_x1 = (n_x0 + COARSE_SIZE).min(w);
+        let n_y1 = (n_y0 + COARSE_SIZE).min(h);
+        if u_x0 >= u_x1 || u_y0 >= u_y1 || n_x0 >= n_x1 || n_y0 >= n_y1 {
+            return false;
+        }
+        if dy == 0 {
+            let fx_u = if dx > 0 { u_x1 - 1 } else { u_x0 };
+            let fx_n = if dx > 0 { n_x0 } else { n_x1 - 1 };
+            let fy_end = u_y1.min(n_y1);
+            for fy in u_y0..fy_end {
+                let row = fy * w;
+                if (self.flags[row + fx_u] & FLAG_LAND) != 0
+                    && (self.flags[row + fx_n] & FLAG_LAND) != 0
+                {
+                    return true;
+                }
+            }
+            false
+        } else if dx == 0 {
+            let fy_u = if dy > 0 { u_y1 - 1 } else { u_y0 };
+            let fy_n = if dy > 0 { n_y0 } else { n_y1 - 1 };
+            let row_u = fy_u * w;
+            let row_n = fy_n * w;
+            let fx_end = u_x1.min(n_x1);
+            for fx in u_x0..fx_end {
+                if (self.flags[row_u + fx] & FLAG_LAND) != 0
+                    && (self.flags[row_n + fx] & FLAG_LAND) != 0
+                {
+                    return true;
+                }
+            }
+            false
+        } else {
+            let fx_u = if dx > 0 { u_x1 - 1 } else { u_x0 };
+            let fy_u = if dy > 0 { u_y1 - 1 } else { u_y0 };
+            let fx_n = if dx > 0 { n_x0 } else { n_x1 - 1 };
+            let fy_n = if dy > 0 { n_y0 } else { n_y1 - 1 };
+            if (self.flags[fy_u * w + fx_u] & FLAG_LAND) == 0
+                || (self.flags[fy_n * w + fx_n] & FLAG_LAND) == 0
+            {
+                return false;
+            }
+            // Require at least one orthogonal flank cell at the corner to be land so units
+            // don't wedge on a single-pixel water pinch.
+            (self.flags[fy_u * w + fx_n] & FLAG_LAND) != 0
+                || (self.flags[fy_n * w + fx_u] & FLAG_LAND) != 0
+        }
+    }
+
     #[inline]
     pub fn is_warzone(&self, idx: usize) -> bool {
         idx < self.flags.len() && (self.flags[idx] & FLAG_WARZONE) != 0

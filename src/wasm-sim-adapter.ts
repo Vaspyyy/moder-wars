@@ -6,7 +6,7 @@
  * main thread with near-zero serialization overhead (< 0.2 ms/frame).
  */
 
-export const WASM_PROTOCOL_VERSION = 2;
+export const WASM_PROTOCOL_VERSION = 3;
 export const WASM_TICKS_PER_SECOND = 30;
 
 export const CFG_MOUNTAINS = 1 << 0;
@@ -23,6 +23,7 @@ export const EVENT_EXPLOSION = 3;
 export const EVENT_TREATY_OFFER = 4;
 export const EVENT_POCKET_WIPE = 5;
 export const EVENT_CAPITAL_FALLEN = 6;
+export const EVENT_SIDE_WAR_END = 7;
 
 export const UNIT_KIND_INFANTRY = 0;
 export const UNIT_KIND_ARMOR = 1;
@@ -104,6 +105,7 @@ export interface WasmInitPayload {
 	mountainsEnabled: boolean;
 	bombsDisabled: boolean;
 	peaceTreatiesDisabled: boolean;
+	persistentMode?: boolean;
 	dayOfYear?: number;
 	warGraceTicks: number;
 	maxUnitsPerSide: number;
@@ -228,6 +230,9 @@ interface WasmExports {
 	mw_finalize_init(): void;
 	mw_step(ticks: number): number;
 	mw_apply_treaty(treatyType: number, winnerSide: number): void;
+	mw_set_persistent_mode?(enabled: number): void;
+	mw_settle_buf_ptr?(len: number): number;
+	mw_settle_sides?(sideMask: number, len: number): number;
 	mw_join_war?(
 		countryId: number,
 		side: number,
@@ -455,6 +460,9 @@ export class WasmSimulationEngine {
 			payload.nominalPersonnel || 10_000,
 			payload.unitBaseHealth || 100,
 		);
+		if (typeof ex.mw_set_persistent_mode === "function") {
+			ex.mw_set_persistent_mode(payload.persistentMode ? 1 : 0);
+		}
 
 		for (const c of payload.countries) {
 			ex.mw_set_country(
@@ -600,6 +608,35 @@ export class WasmSimulationEngine {
 
 	applyTreaty(treatyType: number, winnerSide: number) {
 		this.ex.mw_apply_treaty(treatyType, winnerSide);
+	}
+
+	setPersistentMode(enabled: boolean) {
+		if (typeof this.ex.mw_set_persistent_mode !== "function") return;
+		this.ex.mw_set_persistent_mode(enabled ? 1 : 0);
+	}
+
+	setHostile(a: number, b: number, hostile: boolean) {
+		this.ex.mw_set_hostile(
+			Math.max(0, Math.round(a)),
+			Math.max(0, Math.round(b)),
+			hostile ? 1 : 0,
+		);
+	}
+
+	/** Settle finished war sides in-place with flattened `[cell_idx, new_owner, ...]` borders. */
+	settleSides(sideMask: number, ownerPairs?: Uint32Array | null): number {
+		if (
+			typeof this.ex.mw_settle_sides !== "function" ||
+			typeof this.ex.mw_settle_buf_ptr !== "function"
+		) {
+			return 0;
+		}
+		const len = ownerPairs?.length || 0;
+		if (len > 0 && ownerPairs) {
+			const ptr = this.ex.mw_settle_buf_ptr(len);
+			new Uint32Array(this.ex.memory.buffer, ptr, len).set(ownerPairs);
+		}
+		return this.ex.mw_settle_sides(sideMask & 0xff, len);
 	}
 
 	lendLease(side: number, manpower: number, equipment: number, fuel: number) {

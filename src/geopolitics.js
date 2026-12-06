@@ -444,8 +444,20 @@ export function createGeopolitics(runtime, hooks = {}) {
 		}
 	}
 
+	function decayPeacetime(days = 1, activeCrises = 0, activeWars = 0) {
+		if (activeWars > 0 || !(days > 0)) return;
+		const floor = clamp(4 + activeCrises * 6, 0, 32);
+		if (tension > floor) {
+			bump(-Math.min(tension - floor, 0.14 * days));
+		} else if (activeCrises > 0 && tension < floor) {
+			bump(Math.min(floor - tension, 0.08 * days));
+		}
+	}
+
 	return {
 		tick,
+		bump,
+		decayPeacetime,
 		notify,
 		onWarStart,
 		onWarEnd,

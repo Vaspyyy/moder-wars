@@ -131,7 +131,16 @@ export function createSandboxControls(runtime) {
 					requestAnimationFrame(runtime.updateLoop);
 				}
 
-				if (
+				if (runtime.gameState === "LIVE_PEACE") {
+					runtime.setupPanel.style.display = "none";
+					runtime.statusText.innerText =
+						runtime.currentScenarioContext?.name || "World at Peace";
+					runtime.liveWorld?.markGeographyDirty?.();
+					runtime.liveWorld?.rebuildGarrisons?.();
+					runtime.refreshLiveWorldHud?.();
+					cancelAnimationFrame(runtime.animationFrameId);
+					requestAnimationFrame(runtime.updateLoop);
+				} else if (
 					runtime.gameState.startsWith("SELECTING") ||
 					runtime.gameState === "WAR_OVER"
 				) {
@@ -139,7 +148,7 @@ export function createSandboxControls(runtime) {
 						runtime.gameState = "SELECTING_P1";
 					runtime.setupPanel.style.display = "block";
 					runtime.statusText.innerText = runtime.currentScenarioContext
-						? `PLAYING: ${runtime.currentScenarioContext.name}`
+						? runtime.currentScenarioContext.name
 						: runtime.getTranslation("SELECT_P1");
 					runtime.updateSidesUI();
 				} else if (runtime.gameState === "SIMULATING") {

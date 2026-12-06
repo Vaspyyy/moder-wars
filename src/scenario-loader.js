@@ -669,7 +669,7 @@ export function createScenarioLoader(context, loadSession) {
 			if (targetMode === "CONQUEST") {
 				context.setGameState("SELECTING_P1");
 				context.statusText.innerText = context.currentScenarioContext
-					? `PLAYING: ${context.currentScenarioContext.name}`
+					? context.currentScenarioContext.name
 					: context.getTranslation("SELECT_P1");
 				context.setupPanel.style.display = "block";
 				context.editorToolbox.style.display = "none";
@@ -731,6 +731,9 @@ export function createScenarioLoader(context, loadSession) {
 			context.recalculateAllBounds();
 			context.loadingOverlay.style.display = "none";
 			context.mapUi.style.display = "flex";
+			if (targetMode === "CONQUEST") {
+				context.enterLiveWorldAfterLoad?.();
+			}
 			context.influenceLayer.render();
 			context.updateRestartVisibility();
 
