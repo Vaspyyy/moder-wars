@@ -223,8 +223,15 @@ pub struct World {
     pub continuity_buf: Vec<f64>,
     /// Exchange buffer for `settle_sides` `[cell_idx, new_owner_id, ...]` diffs.
     pub settle_buf: Vec<u32>,
-    /// Recently flipped warzone cell indices queued for local frontline smoothing.
+    /// Recently flipped or vacated warzone cell indices queued for local frontline smoothing.
     recent_flipped: Vec<u32>,
+    /// Per-cell anti-oscillation cooldown (remaining ticks before hostile splash may re-flip).
+    cell_flip_lock: Vec<u8>,
+    /// Active indices with `cell_flip_lock[idx] > 0` for O(active) per-tick decay.
+    cell_flip_lock_active: Vec<u32>,
+    /// Reusable symmetric per-cell capture claim buffers (zero allocations per tick).
+    capture_claims: Vec<CaptureClaim>,
+    capture_winners: Vec<CaptureWinner>,
     /// Reusable scratch buffers for `smooth_live_frontline`.
     smooth_candidates: Vec<u32>,
     smooth_unit_cells: Vec<(u32, i8)>,
@@ -237,6 +244,24 @@ pub struct World {
     unit_friendly_land: Vec<u8>,
     unit_is_super: Vec<u8>,
     unit_engagements: Vec<u8>,
+}
+
+#[derive(Clone, Copy)]
+struct CaptureClaim {
+    cell: u32,
+    side: u8,
+    direct: bool,
+    owner: u16,
+    weight: u32,
+}
+
+#[derive(Clone, Copy)]
+struct CaptureWinner {
+    cell: u32,
+    side: u8,
+    direct: bool,
+    owner: u16,
+    alive: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -326,6 +351,10 @@ impl World {
             continuity_buf: Vec::new(),
             settle_buf: Vec::new(),
             recent_flipped: Vec::with_capacity(512),
+            cell_flip_lock: vec![0; cell_count],
+            cell_flip_lock_active: Vec::with_capacity(1024),
+            capture_claims: Vec::with_capacity(2048),
+            capture_winners: Vec::with_capacity(512),
             smooth_candidates: Vec::with_capacity(2048),
             smooth_unit_cells: Vec::with_capacity(4096),
             smooth_pending: Vec::with_capacity(256),
@@ -1201,6 +1230,10 @@ impl World {
             }
             let cidx = self.units.cell_idx[idx];
             if cidx >= 0 {
+                if (self.units.flags[idx] & UNIT_FLAG_DEAD) != 0 && self.recent_flipped.len() < 4096
+                {
+                    self.recent_flipped.push(cidx as u32);
+                }
                 let cc = self.grid.fine_to_coarse(cidx as usize);
                 if cc < self.coarse_casualties.len() {
                     self.coarse_casualties[cc] = self.coarse_casualties[cc].saturating_add(loss);
@@ -1249,6 +1282,10 @@ impl World {
         }
         let mountains = (self.config_flags & CFG_MOUNTAINS) != 0;
         let in_grace = self.tick < self.war_grace_ticks;
+
+        // 0. Decay active per-cell anti-oscillation cooldowns in O(recently flipped cells).
+        self.decay_cell_flip_locks();
+        self.capture_claims.clear();
 
         // 1. Rebuild flat counting-sort spatial grid & cache cell indices
         self.units.rebuild_spatial(&self.grid);
@@ -2038,59 +2075,117 @@ impl World {
                 }
             }
 
-            // Territory capture: land units continuously flip enemy territory beneath them.
-            // Full radius when uncontested; tighter footprint (`r = 1`) when advancing under ranged fire.
+            // Territory capture claims: aggregated symmetrically after the unit loop so
+            // sequential index order never creates tug-of-war flips, defending brigades hold
+            // their ground, and splash radii cannot emit 1-cell spikes that strobe vs smoothing.
             let new_cidx = self
                 .grid
                 .cell_index(self.units.lat[i], self.units.lng[i])
                 .unwrap_or(usize::MAX);
-            if !enemy_in_melee
-                && new_cidx < self.grid.len()
+            if cidx >= 0 && new_cidx != cidx as usize && self.recent_flipped.len() < 4096 {
+                self.recent_flipped.push(cidx as u32);
+            }
+            if new_cidx < self.grid.len()
                 && self.grid.is_land(new_cidx)
                 && self.grid.is_warzone(new_cidx)
             {
                 let cx = (new_cidx % self.grid.width) as isize;
                 let cy = (new_cidx / self.grid.width) as isize;
-                let r = if enemy_in_engage {
-                    1
-                } else if is_super {
-                    capture_radius_cells + 1
-                } else {
-                    capture_radius_cells
-                };
-                let r_sq = r * r;
-                for dy in -r..=r {
-                    let ny = cy + dy;
-                    if ny < 0 || ny >= self.grid.height as isize {
-                        continue;
-                    }
-                    let row = ny as usize * self.grid.width;
-                    for dx in -r..=r {
-                        if dx * dx + dy * dy > r_sq {
+                let org_factor = 0.35 + self.units.org[i].clamp(0.0, 100.0) * 0.0065;
+                let w_base = ((self.units.health[i].max(1.0) * org_factor)
+                    * if is_super { 2.0 } else { 1.0 })
+                .round()
+                .max(1.0) as u32;
+
+                // Frontline defensive hold: brigades near an enemy actively anchor their own cell
+                // and 4 orthogonal friendly neighbors against opposing standoff splash.
+                if nearest_enemy >= 0 || enemy_in_engage || enemy_in_melee {
+                    for (dx, dy, mult) in [
+                        (0isize, 0isize, 4u32),
+                        (-1, 0, 2),
+                        (1, 0, 2),
+                        (0, -1, 2),
+                        (0, 1, 2),
+                    ] {
+                        let ny = cy + dy;
+                        if ny < 0 || ny >= self.grid.height as isize {
                             continue;
                         }
                         let Some(nx) = self.grid.wrap_x(cx + dx) else {
                             continue;
                         };
-                        let nidx = row + nx;
+                        let nidx = ny as usize * self.grid.width + nx;
                         if (self.grid.flags[nidx] & (FLAG_LAND | FLAG_WARZONE))
                             != (FLAG_LAND | FLAG_WARZONE)
                         {
                             continue;
                         }
-                        let cur_side = self.grid.side_at(nidx);
-                        if cur_side >= 0 && self.are_hostile(side, cur_side as usize) {
-                            // Liberate back to original sovereign if same side, else assign to unit's country
-                            let sov = self.grid.sovereign[nidx];
-                            let new_owner = if self.grid.side_of_country(sov) == side as i8 {
-                                sov
-                            } else {
-                                country
+                        if self.grid.side_at(nidx) == side as i8 {
+                            self.capture_claims.push(CaptureClaim {
+                                cell: nidx as u32,
+                                side: side as u8,
+                                direct: dx == 0 && dy == 0,
+                                owner: 0,
+                                weight: w_base.saturating_mul(mult),
+                            });
+                        }
+                    }
+                }
+
+                // Offensive capture: blocked while locked in melee; restricted to own exact cell
+                // (`r = 0`) when under ranged fire or collapsing inside a pocket; full smooth
+                // footprint only when advancing uncontested.
+                if !enemy_in_melee {
+                    let r = if enemy_in_engage || (encircled && self.units.org[i] < 25.0) {
+                        0
+                    } else if is_super {
+                        capture_radius_cells + 1
+                    } else {
+                        capture_radius_cells
+                    };
+                    let r_sq = r * r;
+                    for dy in -r..=r {
+                        let ny = cy + dy;
+                        if ny < 0 || ny >= self.grid.height as isize {
+                            continue;
+                        }
+                        let row = ny as usize * self.grid.width;
+                        for dx in -r..=r {
+                            let d2 = dx * dx + dy * dy;
+                            if d2 > r_sq {
+                                continue;
+                            }
+                            let Some(nx) = self.grid.wrap_x(cx + dx) else {
+                                continue;
                             };
-                            if self.grid.set_owner(nidx, new_owner)
-                                && self.recent_flipped.len() < 4096
+                            let nidx = row + nx;
+                            if (self.grid.flags[nidx] & (FLAG_LAND | FLAG_WARZONE))
+                                != (FLAG_LAND | FLAG_WARZONE)
                             {
-                                self.recent_flipped.push(nidx as u32);
+                                continue;
+                            }
+                            let cur_side = self.grid.side_at(nidx);
+                            if cur_side >= 0 && self.are_hostile(side, cur_side as usize) {
+                                let sov = self.grid.sovereign[nidx];
+                                let new_owner = if self.grid.side_of_country(sov) == side as i8 {
+                                    sov
+                                } else {
+                                    country
+                                };
+                                let mult = if d2 == 0 {
+                                    if enemy_in_engage { 2 } else { 4 }
+                                } else if d2 <= 1 {
+                                    2
+                                } else {
+                                    1
+                                };
+                                self.capture_claims.push(CaptureClaim {
+                                    cell: nidx as u32,
+                                    side: side as u8,
+                                    direct: d2 == 0,
+                                    owner: new_owner,
+                                    weight: w_base.saturating_mul(mult),
+                                });
                             }
                         }
                     }
@@ -2098,10 +2193,13 @@ impl World {
             }
         }
 
-        // 3b. Local O(active frontier) frontline cohesion smoothing: removes isolated
-        //     1-cell fingers, holes, and diagonal checkerboards while fighting so zoomed-in
-        //     frontlines advance cleanly instead of forming pinched hourglass blobs.
-        if self.tick.is_multiple_of(8) && !self.recent_flipped.is_empty() {
+        // 3b. Resolve symmetric capture claims with dominance hysteresis, flip cooldowns, and
+        //     pre-commit spike pruning, then immediately run local cohesion smoothing on any
+        //     flipped/vacated frontier cells so the renderer never sees transient jitter frames.
+        if !self.capture_claims.is_empty() {
+            self.resolve_capture_claims();
+        }
+        if !self.recent_flipped.is_empty() {
             self.smooth_live_frontline();
         }
 
@@ -2671,10 +2769,224 @@ impl World {
         }
     }
 
+    #[inline]
+    fn set_cell_lock(&mut self, idx: usize, ticks: u8) {
+        if idx >= self.cell_flip_lock.len() || ticks == 0 {
+            return;
+        }
+        let cur = self.cell_flip_lock[idx];
+        if cur == 0 {
+            self.cell_flip_lock_active.push(idx as u32);
+        }
+        if ticks > cur {
+            self.cell_flip_lock[idx] = ticks;
+        }
+    }
+
+    fn decay_cell_flip_locks(&mut self) {
+        let mut i = 0usize;
+        while i < self.cell_flip_lock_active.len() {
+            let idx = self.cell_flip_lock_active[i] as usize;
+            let v = self.cell_flip_lock[idx];
+            if v <= 1 {
+                self.cell_flip_lock[idx] = 0;
+                self.cell_flip_lock_active.swap_remove(i);
+            } else {
+                self.cell_flip_lock[idx] = v - 1;
+                i += 1;
+            }
+        }
+    }
+
+    /// Resolve per-tick symmetric territory capture claims without unit-index order bias.
+    /// Applies defender hold hysteresis, flip cooldowns, and fixed-point pre-commit pruning
+    /// of 1-cell splash spikes/dots so capture never strobes against `smooth_live_frontline`.
+    fn resolve_capture_claims(&mut self) {
+        const CAPTURE_LOCK_TICKS: u8 = 18;
+        const DIRECT_OVERRIDE_LOCK_MAX: u8 = 10;
+
+        self.capture_claims.sort_unstable_by_key(|c| c.cell);
+        self.capture_winners.clear();
+
+        let n = self.capture_claims.len();
+        let side_limit = self.side_count.min(MAX_SIDES);
+        let mut start = 0usize;
+        while start < n {
+            let cell = self.capture_claims[start].cell;
+            let mut end = start + 1;
+            while end < n && self.capture_claims[end].cell == cell {
+                end += 1;
+            }
+            let idx = cell as usize;
+            let cur_side = self.grid.side_at(idx);
+            if cur_side >= 0 && (cur_side as usize) < side_limit {
+                let mut side_weight = [0u32; MAX_SIDES];
+                let mut side_direct = [false; MAX_SIDES];
+                let mut side_owner = [0u16; MAX_SIDES];
+                let mut side_owner_w = [0u32; MAX_SIDES];
+
+                for cl in &self.capture_claims[start..end] {
+                    let s = cl.side as usize;
+                    if s >= side_limit {
+                        continue;
+                    }
+                    side_weight[s] = side_weight[s].saturating_add(cl.weight);
+                    if cl.direct {
+                        side_direct[s] = true;
+                    }
+                    if cl.owner > 0
+                        && (cl.weight > side_owner_w[s]
+                            || (cl.weight == side_owner_w[s] && cl.owner < side_owner[s]))
+                    {
+                        side_owner_w[s] = cl.weight;
+                        side_owner[s] = cl.owner;
+                    }
+                }
+
+                let cur_s = cur_side as usize;
+                let def_w = side_weight[cur_s];
+                let mut best_s = cur_s;
+                let mut best_w = def_w;
+                let mut tie = false;
+                for (s, &w) in side_weight.iter().enumerate().take(side_limit) {
+                    if s == cur_s || w == 0 || !self.are_hostile(s, cur_s) || side_owner[s] == 0 {
+                        continue;
+                    }
+                    if w > best_w {
+                        best_w = w;
+                        best_s = s;
+                        tie = false;
+                    } else if w == best_w && best_s != cur_s {
+                        tie = true;
+                    }
+                }
+
+                if best_s != cur_s && !tie {
+                    let atk_direct = side_direct[best_s];
+                    let def_direct = side_direct[cur_s];
+                    // Require decisive dominance over defending units to stop ping-pong flipping.
+                    let dominance_ok = if def_direct {
+                        atk_direct && (best_w as u64) * 10 >= (def_w as u64) * 22
+                    } else if def_w > 0 {
+                        (best_w as u64) * 10 >= (def_w as u64) * 18
+                    } else {
+                        true
+                    };
+                    let lock = self.cell_flip_lock[idx];
+                    let cooldown_ok = if atk_direct {
+                        lock <= DIRECT_OVERRIDE_LOCK_MAX
+                    } else {
+                        lock == 0
+                    };
+                    if dominance_ok && cooldown_ok {
+                        self.capture_winners.push(CaptureWinner {
+                            cell,
+                            side: best_s as u8,
+                            direct: atk_direct,
+                            owner: side_owner[best_s],
+                            alive: true,
+                        });
+                    }
+                }
+            }
+            start = end;
+        }
+
+        if self.capture_winners.is_empty() {
+            return;
+        }
+
+        // Fixed-point pre-commit pruning: strip any non-direct splash candidate that would form
+        // a detached 1-cell confetti dot or a 1-cell spike immediately reverted by smoothing.
+        let w = self.grid.width;
+        let h = self.grid.height;
+        let war_land = FLAG_LAND | FLAG_WARZONE;
+        for _pass in 0..4 {
+            let mut pruned = false;
+            for i in 0..self.capture_winners.len() {
+                let cw = self.capture_winners[i];
+                if !cw.alive || cw.direct {
+                    continue;
+                }
+                let idx = cw.cell as usize;
+                let x = (idx % w) as isize;
+                let y = (idx / w) as isize;
+                let is_city = (self.city_bits[idx >> 6] & (1u64 << (idx & 63))) != 0;
+                let mut friendly_ortho = 0u8;
+                let mut hostile_ortho = [0u8; MAX_SIDES];
+
+                for (dx, dy) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
+                    let ny = y + dy;
+                    if ny < 0 || ny >= h as isize {
+                        continue;
+                    }
+                    let Some(nx) = self.grid.wrap_x(x + dx) else {
+                        continue;
+                    };
+                    let nidx = ny as usize * w + nx;
+                    if (self.grid.flags[nidx] & war_land) != war_land {
+                        continue;
+                    }
+                    let eff_side = match self
+                        .capture_winners
+                        .binary_search_by_key(&(nidx as u32), |cand| cand.cell)
+                    {
+                        Ok(pos) if self.capture_winners[pos].alive => {
+                            self.capture_winners[pos].side as i8
+                        }
+                        _ => self.grid.side_at(nidx),
+                    };
+                    if eff_side == cw.side as i8 {
+                        friendly_ortho += 1;
+                    } else if eff_side >= 0
+                        && (eff_side as usize) < side_limit
+                        && self.are_hostile(cw.side as usize, eff_side as usize)
+                    {
+                        hostile_ortho[eff_side as usize] += 1;
+                    }
+                }
+
+                let max_h = hostile_ortho
+                    .iter()
+                    .take(side_limit)
+                    .copied()
+                    .max()
+                    .unwrap_or(0);
+                let would_be_spike = if is_city {
+                    friendly_ortho == 0 || max_h >= 4
+                } else {
+                    friendly_ortho == 0 || max_h >= 3
+                };
+                if would_be_spike {
+                    self.capture_winners[i].alive = false;
+                    pruned = true;
+                }
+            }
+            if !pruned {
+                break;
+            }
+        }
+
+        for i in 0..self.capture_winners.len() {
+            let cw = self.capture_winners[i];
+            if !cw.alive {
+                continue;
+            }
+            let idx = cw.cell as usize;
+            if self.grid.set_owner(idx, cw.owner) {
+                self.set_cell_lock(idx, CAPTURE_LOCK_TICKS);
+                if self.recent_flipped.len() < 4096 {
+                    self.recent_flipped.push(cw.cell);
+                }
+            }
+        }
+    }
+
     /// Smooths recently flipped warzone frontier cells in place (2 local passes),
     /// eliminating isolated 1-cell spikes, enclosed 1-cell holes, and diagonal checkerboards
-    /// without ever flipping a cell occupied by a friendly unit.
+    /// without ever flipping a cell occupied by a live post-move friendly unit.
     fn smooth_live_frontline(&mut self) {
+        const SMOOTH_LOCK_TICKS: u8 = 36;
         let w = self.grid.width;
         let h = self.grid.height;
         if w < 3 || h < 3 {
@@ -2685,8 +2997,12 @@ impl World {
 
         self.smooth_unit_cells.clear();
         for i in 0..self.units.len() {
-            let cidx = self.units.cell_idx[i];
-            if cidx >= 0 {
+            if (self.units.flags[i] & (UNIT_FLAG_DEAD | UNIT_FLAG_AT_SEA)) != 0
+                || self.units.deploy_ticks[i] > 0
+            {
+                continue;
+            }
+            if let Some(cidx) = self.grid.cell_index(self.units.lat[i], self.units.lng[i]) {
                 self.smooth_unit_cells
                     .push((cidx as u32, self.units.side[i] as i8));
             }
@@ -2831,7 +3147,9 @@ impl World {
             }
             for i in 0..self.smooth_pending.len() {
                 let (idx, new_owner) = self.smooth_pending[i];
-                self.grid.set_owner(idx, new_owner);
+                if self.grid.set_owner(idx, new_owner) {
+                    self.set_cell_lock(idx, SMOOTH_LOCK_TICKS);
+                }
             }
         }
     }
@@ -3436,6 +3754,11 @@ impl World {
             let s = cl.side as usize;
             s >= MAX_SIDES || (side_mask & (1u8 << s)) == 0
         });
+        for &raw in &self.cell_flip_lock_active {
+            self.cell_flip_lock[raw as usize] = 0;
+        }
+        self.cell_flip_lock_active.clear();
+        self.recent_flipped.clear();
 
         // Recycle side slots cleanly.
         for s in 0..MAX_SIDES {
@@ -4287,6 +4610,74 @@ mod tests {
         assert!(
             fl_lng > 0.0 && fl_lat.abs() < 0.5,
             "shore flow vector must point east across the strait toward the island: ({fl_lat}, {fl_lng})"
+        );
+    }
+
+    #[test]
+    fn frontline_does_not_strobe_between_capture_and_smoothing() {
+        let mut w = World::new(80, 40, 0.15, 777);
+        for y in 4..36 {
+            for x in 4..40 {
+                let idx = y * 80 + x;
+                w.grid.flags[idx] = FLAG_LAND | FLAG_WARZONE;
+                w.grid.owner[idx] = 1;
+                w.grid.sovereign[idx] = 1;
+            }
+            for x in 40..76 {
+                let idx = y * 80 + x;
+                w.grid.flags[idx] = FLAG_LAND | FLAG_WARZONE;
+                w.grid.owner[idx] = 2;
+                w.grid.sovereign[idx] = 2;
+            }
+        }
+        w.set_country(1, 0, 0, 0, 0, 0.0, 0.0, 1_000_000.0, 1000);
+        w.set_country(2, 1, 0, 0, 0, 0.0, 0.0, 1_000_000.0, 1000);
+        w.set_hostile(0, 1, true);
+        w.add_city(20 * 80 + 10, 1, 500_000, true);
+        w.add_city(20 * 80 + 70, 2, 500_000, true);
+        // Contested facing line right along x=39 vs x=40 (standoff ~0.22 deg, engaged range)
+        for y in [12usize, 16, 20, 24, 28] {
+            let (lat_a, lng_a) = w.grid.cell_center(y * 80 + 39);
+            let (lat_b, lng_b) = w.grid.cell_center(y * 80 + 40);
+            w.units
+                .spawn(lat_a, lng_a, 1, 0, 1000, 1000.0, 100.0, false, 0);
+            w.units
+                .spawn(lat_b, lng_b, 2, 1, 1000, 1000.0, 100.0, false, 0);
+        }
+        // Plus an isolated brigade sitting deep inside enemy territory (like La Paz in Guatemala vs Honduras)
+        let (lat_iso, lng_iso) = w.grid.cell_center(20 * 80 + 56);
+        w.units
+            .spawn(lat_iso, lng_iso, 1, 0, 1000, 1000.0, 100.0, false, 0);
+        w.finalize_init();
+
+        let len = w.grid.len();
+        let mut prev_owner = w.grid.owner.clone();
+        let mut last_flip_tick = vec![0u32; len];
+        let mut flip_counts = vec![0u32; len];
+        let mut rapid_reverts = 0u32;
+
+        for t in 1..=64u32 {
+            w.step_ticks(1);
+            for i in 0..len {
+                let now = w.grid.owner[i];
+                if now != prev_owner[i] {
+                    if last_flip_tick[i] > 0 && t.saturating_sub(last_flip_tick[i]) <= 12 {
+                        rapid_reverts += 1;
+                    }
+                    last_flip_tick[i] = t;
+                    flip_counts[i] += 1;
+                    prev_owner[i] = now;
+                }
+            }
+        }
+        let max_flips_per_cell = flip_counts.iter().copied().max().unwrap_or(0);
+        assert_eq!(
+            rapid_reverts, 0,
+            "no cell should strobe back and forth within 12 ticks"
+        );
+        assert!(
+            max_flips_per_cell <= 2,
+            "no single frontline cell should flip repeatedly over 64 ticks (got {max_flips_per_cell})"
         );
     }
 }
