@@ -25,6 +25,9 @@ import {
 import { createNewspaper } from "./newspaper.js";
 import {
 	describeClausesSummarized,
+	normalizePeaceStyle,
+	PEACE_STYLE_LABELS,
+	PEACE_STYLE_ORDER,
 	releaseDemilitarizedZones,
 } from "./peace-conference.js";
 import {
@@ -634,6 +637,7 @@ const applicationRuntime = createLiveContext(
 		getSideDisplayName: () => getSideDisplayName,
 		livePersonnelByCountry: () => livePersonnelByCountry,
 		puppetOverlords: () => puppetOverlords,
+		peaceStyle: () => peaceStyle,
 		worldOccupierMap: () => primaryOccupierMap,
 		initialBiomeMaskSnapshot: () => initialBiomeMaskSnapshot,
 		initialCitiesSnapshot: () => initialCitiesSnapshot,
@@ -1560,6 +1564,7 @@ const geopolitics = createGeopolitics(applicationRuntime, {
 geopolitics.subscribe(() => updateTensionGlobe());
 
 export const liveWorldEnabled = true;
+export let peaceStyle = "balanced";
 const peaceTimeDayDurationMs = 850;
 let _sparkWarDrawerOpen = false;
 let _suppressOpeningCrisis = false;
@@ -2188,6 +2193,16 @@ function syncPaceSelectInputs(nextPace) {
 	}
 }
 
+function syncPeaceStyleInputs(nextStyle) {
+	peaceStyle = normalizePeaceStyle(nextStyle, "balanced");
+	const settingsSel = /** @type {HTMLSelectElement | null} */ (
+		document.getElementById("peace-style-select")
+	);
+	if (settingsSel && settingsSel.value !== peaceStyle) {
+		settingsSel.value = peaceStyle;
+	}
+}
+
 function updateLiveTopBarMeta(activeWars, crises, inspectedWar) {
 	if (!unitCountsDiv) return;
 	const disp = document.getElementById("unit-counts-display");
@@ -2320,6 +2335,7 @@ function refreshLiveWorldHud(force = false) {
 			]),
 			c: crises.map((c) => [c.id, c.stage, Math.round(c.progress)]),
 			r: liveWorld.getRecentTreaties().map((x) => x.headline),
+			ps: peaceStyle,
 		});
 		if (
 			!force &&
@@ -2349,6 +2365,29 @@ function refreshLiveWorldHud(force = false) {
 			refreshLiveWorldHud(true);
 		});
 
+		const peaceSelect = el(
+			"select",
+			{
+				className: "wa-pace-select wa-peace-select",
+				attrs: {
+					"aria-label": "Peace treaty style",
+					title:
+						"Peace treaty style: Smart Balanced, Conquest / Annex, or Classic Puppets",
+				},
+			},
+			...PEACE_STYLE_ORDER.map((id) =>
+				el("option", {
+					text: PEACE_STYLE_LABELS[id],
+					attrs: { value: id, selected: id === peaceStyle },
+				}),
+			),
+		);
+		peaceSelect.addEventListener("change", () => {
+			syncPeaceStyleInputs(peaceSelect.value);
+			settingsController?.save?.();
+			refreshLiveWorldHud(true);
+		});
+
 		const statusSummary =
 			activeWars.length > 0
 				? `${activeWars.length} ${activeWars.length === 1 ? "war" : "wars"}${
@@ -2365,7 +2404,12 @@ function refreshLiveWorldHud(force = false) {
 				"div",
 				{ className: "wa-toolbar" },
 				el("span", { className: "wa-summary-copy", text: statusSummary }),
-				paceSelect,
+				el(
+					"div",
+					{ className: "wa-toolbar-controls" },
+					peaceSelect,
+					paceSelect,
+				),
 			),
 		];
 
@@ -2696,6 +2740,12 @@ export function enterLiveWorldAfterLoad() {
 	);
 	if (paceSel?.value) {
 		liveWorld.setPace(normalizeLiveWorldPace(paceSel.value, "balanced"));
+	}
+	const peaceSel = /** @type {HTMLSelectElement | null} */ (
+		document.getElementById("peace-style-select")
+	);
+	if (peaceSel?.value) {
+		peaceStyle = normalizePeaceStyle(peaceSel.value, "balanced");
 	}
 	influenceLayer?.setLiveWorldOverlay?.(liveWorld);
 	sides = [[], []];
@@ -5386,6 +5436,10 @@ const settingsController = createSettingsController((id, value) => {
 			break;
 		case "live-world-pace-select":
 			liveWorld.setPace(normalizeLiveWorldPace(value, "balanced"));
+			refreshLiveWorldHud(true);
+			break;
+		case "peace-style-select":
+			peaceStyle = normalizePeaceStyle(value, "balanced");
 			refreshLiveWorldHud(true);
 			break;
 		case "enable-world-reactions-checkbox":
