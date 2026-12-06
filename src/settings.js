@@ -86,6 +86,11 @@ export const SETTING_DEFINITIONS = Object.freeze([
 		fallback: "balanced",
 	},
 	{
+		id: "peace-style-select",
+		key: "mw_peace_style",
+		fallback: "balanced",
+	},
+	{
 		id: "disable-auto-fullscreen-checkbox",
 		key: "mw_disable_fullscreen",
 		fallback: false,

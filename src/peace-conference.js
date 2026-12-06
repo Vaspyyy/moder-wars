@@ -11,6 +11,75 @@ export const TREATY_VICTORY = 1;
 export const TREATY_WHITE_PEACE = 2;
 export const TREATY_NEGOTIATED = 3;
 
+/** Supported autonomous peace-conference disposition styles. */
+export const PEACE_STYLES = Object.freeze({
+	balanced: "balanced",
+	conquest: "conquest",
+	puppets: "puppets",
+});
+
+export const PEACE_STYLE_ORDER = Object.freeze([
+	"balanced",
+	"conquest",
+	"puppets",
+]);
+
+export const PEACE_STYLE_LABELS = Object.freeze({
+	balanced: "Peace: Smart",
+	conquest: "Peace: Conquest",
+	puppets: "Peace: Puppets",
+});
+
+/**
+ * Normalize a raw peace style setting value.
+ * @param {unknown} raw
+ * @param {"balanced" | "conquest" | "puppets"} [fallback]
+ * @returns {"balanced" | "conquest" | "puppets"}
+ */
+export function normalizePeaceStyle(raw, fallback = "balanced") {
+	const key = String(raw || "")
+		.trim()
+		.toLowerCase();
+	if (key === "balanced" || key === "conquest" || key === "puppets") return key;
+	return fallback;
+}
+
+/**
+ * Divided-nation / historical reunification ISO-2 pairs (sorted `A:B`) where decisive
+ * victory results in outright reunification/annexation rather than a puppet state.
+ */
+const REUNIFICATION_ISO_PAIRS = new Set([
+	"CN:TW",
+	"ER:ET",
+	"KP:KR",
+	"MD:RO",
+	"RS:XK",
+	"SD:SS",
+]);
+
+/**
+ * @param {string} isoA
+ * @param {string} isoB
+ */
+function isReunificationPair(isoA, isoB) {
+	if (!isoA || !isoB) return false;
+	const a = isoA.trim().toUpperCase();
+	const b = isoB.trim().toUpperCase();
+	if (!a || !b || a === b) return false;
+	return REUNIFICATION_ISO_PAIRS.has(a < b ? `${a}:${b}` : `${b}:${a}`);
+}
+
+/** Deterministic 0..99 roll for varied-but-repeatable large-nation treaty outcomes. */
+function deterministicFateRoll(loser, lead, total) {
+	let h =
+		Math.imul(loser | 0, 2654435761) ^
+		Math.imul(lead | 0, 2246822519) ^
+		Math.imul(total | 0, 374761393);
+	h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+	h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+	return ((h ^ (h >>> 16)) >>> 0) % 100;
+}
+
 /** Cells of demilitarized land kept on the loser's side of a new border. */
 export const DMZ_WIDTH = 4;
 /** Share of a loser's pre-war land the winners may annex when it survives. */
@@ -20,6 +89,15 @@ const SMALL_NATION_AREA = 540;
 /** True microstates below this cos(lat)-weighted area are annexed regardless of population. */
 const MICROSTATE_AREA = 80;
 const SMALL_NATION_POP = 3_000_000;
+/** Resolution-independent physical area thresholds (km²) used on real-scale world grids. */
+const SMALL_NATION_KM2 = 85_000;
+const MICROSTATE_KM2 = 12_000;
+const SMALL_NATION_POP_BALANCED = 10_000_000;
+const COMPACT_CONQUEST_KM2 = 240_000;
+const MEDIUM_PEER_KM2 = 420_000;
+const LARGE_ANNEX_KM2 = 950_000;
+const OVERSEAS_GIANT_KM2 = 550_000;
+const KM_PER_DEG = 111.32;
 /** Minimum land for a liberated nation to be worth re-founding. */
 const MIN_LIBERATED_CELLS = 40;
 /** Minimum land changing hands before a demilitarized zone is drawn. */
@@ -68,6 +146,8 @@ const ID_SPACE = 65536;
  * @property {number} treatyType 1 victory, 2 white peace, 3 negotiated peace
  * @property {(a:number, b:number) => boolean} isHostile side hostility
  * @property {(id:number) => number} [popOf]
+ * @property {(id:number) => string} [isoOf] optional ISO-2 country code lookup for reunification pairs
+ * @property {"balanced" | "conquest" | "puppets"} [peaceStyle] default "balanced"
  * @property {(id:number) => boolean} [canLiberate] nations that may be re-founded
  * @property {Int32Array|Uint32Array|null} [regionOfCell] admin-1 region ID per cell (-1 if none)
  * @property {string[]|Map<number, string>|Record<number, string>|null} [regionNames]
@@ -98,6 +178,8 @@ export function runPeaceConference(input) {
 	const prewar = input.prewar?.length === ctrl.length ? input.prewar : ctrl;
 	const capitulated = input.capitulated || new Set();
 	const popOf = input.popOf || (() => 0);
+	const isoOf = input.isoOf || (() => "");
+	const peaceStyle = normalizePeaceStyle(input.peaceStyle, "balanced");
 	const canLiberate = input.canLiberate || (() => true);
 	const regionOfCell =
 		input.regionOfCell?.length >= Math.min(ctrl.length, w * h)
@@ -180,8 +262,12 @@ export function runPeaceConference(input) {
 	// --- Victory: stats & war-score calculation ---------------------------------
 	const prewarCells = new Uint32Array(ID_SPACE);
 	const prewarArea = new Float64Array(ID_SPACE);
+	const prewarKm2 = new Float64Array(ID_SPACE);
 	const heldOwn = new Uint32Array(ID_SPACE);
+	const deJureWinnerCells = new Uint32Array(ID_SPACE);
 	const present = new Uint8Array(ID_SPACE);
+	/** @type {Set<string>} */
+	const landBorderPairs = new Set();
 	/** @type {Map<number, number>} */
 	const winnerOccWeighted = new Map();
 	/** @type {Map<number, number[]>} */
@@ -190,6 +276,8 @@ export function runPeaceConference(input) {
 	const lostTo = new Map();
 	const coastalCountry = new Uint8Array(ID_SPACE);
 	const nb4 = new Int32Array(4);
+	const isRealScaleGrid = resLat <= 0.55 && resLng <= 0.55;
+	const cellBaseKm2 = resLat * KM_PER_DEG * (resLng * KM_PER_DEG);
 
 	for (let i = 0; i < len; i++) {
 		if (land[i] === 0) continue;
@@ -202,10 +290,22 @@ export function runPeaceConference(input) {
 
 		if (prewar[i] > 0 && prewar[i] < ID_SPACE) {
 			const cCount = neighbours4(i, w, h, nb4);
+			const pId = prewar[i];
 			for (let k = 0; k < cCount; k++) {
-				if (land[nb4[k]] === 0) {
-					coastalCountry[prewar[i]] = 1;
-					break;
+				const ni = nb4[k];
+				if (land[ni] === 0) {
+					coastalCountry[pId] = 1;
+				} else {
+					const np = prewar[ni];
+					if (
+						np > 0 &&
+						np !== pId &&
+						((isLoser(pId) && isWinner(np)) || (isWinner(pId) && isLoser(np)))
+					) {
+						const lo = pId < np ? pId : np;
+						const hi = pId < np ? np : pId;
+						landBorderPairs.add(`${lo}:${hi}`);
+					}
 				}
 			}
 		}
@@ -214,6 +314,10 @@ export function runPeaceConference(input) {
 		const pre = prewar[i];
 		prewarCells[pre]++;
 		prewarArea[pre] += wArea;
+		prewarKm2[pre] += cellBaseKm2 * wArea;
+		if (deJure && isLoser(pre) && isWinner(deJure[i])) {
+			deJureWinnerCells[pre]++;
+		}
 		if (holder === pre) heldOwn[pre]++;
 		else if (isLoser(pre) && isWinner(holder)) {
 			let m = lostTo.get(pre);
@@ -313,18 +417,120 @@ export function runPeaceConference(input) {
 			lead = victorIds[0] || strongestWinner(combatants, isWinner, popOf);
 
 		const pop = popOf(loser);
-		const small =
+		const leadPop = popOf(lead);
+		const areaKm2 = prewarKm2[loser];
+		const isCap = capitulated.has(loser);
+		const classicSmall =
 			weightedArea < MICROSTATE_AREA ||
 			(weightedArea < SMALL_NATION_AREA &&
 				(pop <= 0 || pop < SMALL_NATION_POP));
+		const realSmall =
+			isRealScaleGrid &&
+			(areaKm2 < MICROSTATE_KM2 ||
+				(areaKm2 < SMALL_NATION_KM2 &&
+					(pop <= 0 || pop < SMALL_NATION_POP_BALANCED)));
+		const small =
+			peaceStyle === "puppets" ? classicSmall : classicSmall || realSmall;
+
+		const loserIso = isoOf(loser);
+		const leadIso = isoOf(lead);
+		const coreClaimFrac = deJureWinnerCells[loser] / Math.max(1, total);
+		const isReunification =
+			coreClaimFrac >= 0.3 ||
+			isReunificationPair(loserIso, leadIso) ||
+			victorIds.some((v) => isReunificationPair(loserIso, isoOf(v)));
+		const borderKey = loser < lead ? `${loser}:${lead}` : `${lead}:${loser}`;
+		const sharesLandBorder = landBorderPairs.has(borderKey);
+		const leadCells = prewarCells[lead] || 0;
+		const leadIsLarger =
+			leadCells >= total * 1.25 ||
+			(leadPop > 0 && pop > 0 && leadPop >= pop * 1.4);
+
 		let kind;
-		if (small && occupiedFrac >= 0.5) kind = "annex";
-		else if (capitulated.has(loser) || occupiedFrac >= 0.4) kind = "puppet";
-		else kind = "cede";
+		let budgetShare = ANNEX_SHARE;
+		if (peaceStyle === "puppets") {
+			if (small && occupiedFrac >= 0.5) kind = "annex";
+			else if (isCap || occupiedFrac >= 0.4) kind = "puppet";
+			else kind = "cede";
+		} else if (peaceStyle === "conquest") {
+			if (isCap || occupiedFrac >= 0.72) {
+				kind = "annex";
+			} else {
+				kind = "cede";
+				budgetShare = Math.max(0.45, Math.min(0.95, occupiedFrac * 1.05));
+			}
+		} else {
+			// "balanced": smart context-aware fates — reunifications and compact conquests annex,
+			// partial wars cede occupied land without auto-puppetting, and large capitulated
+			// powers split naturally across heavy border cessions, annexation, and puppets (~15-25%).
+			const decisive = isCap || occupiedFrac >= 0.82;
+			if (isReunification && (isCap || occupiedFrac >= 0.65)) {
+				kind = "annex";
+			} else if (small && occupiedFrac >= 0.5) {
+				kind = "annex";
+			} else if (
+				decisive &&
+				isRealScaleGrid &&
+				areaKm2 <= COMPACT_CONQUEST_KM2 &&
+				leadIsLarger
+			) {
+				kind = "annex";
+			} else if (decisive) {
+				const roll = deterministicFateRoll(loser, lead, total);
+				const overseasGiant =
+					!sharesLandBorder &&
+					(!isRealScaleGrid || areaKm2 > OVERSEAS_GIANT_KM2) &&
+					(pop === 0 || pop > 25_000_000);
+				if (overseasGiant) {
+					if (roll < 65) {
+						kind = "puppet";
+					} else {
+						kind = "cede";
+						budgetShare = Math.max(0.5, Math.min(0.75, occupiedFrac * 0.78));
+					}
+				} else if (isRealScaleGrid && areaKm2 <= MEDIUM_PEER_KM2) {
+					if (roll < 60) {
+						kind = "annex";
+					} else if (roll < 85) {
+						kind = "cede";
+						budgetShare = Math.max(0.55, Math.min(0.82, occupiedFrac * 0.82));
+					} else {
+						kind = "puppet";
+					}
+				} else if (
+					roll < 25 &&
+					(!isRealScaleGrid || areaKm2 <= LARGE_ANNEX_KM2) &&
+					leadCells >= total * 0.6
+				) {
+					kind = "annex";
+				} else if (roll < 78) {
+					kind = "cede";
+					budgetShare = Math.max(0.48, Math.min(0.75, occupiedFrac * 0.78));
+				} else {
+					kind = "puppet";
+				}
+			} else {
+				// Partial non-capitulation victory: redraw borders around occupied regions; stay independent.
+				kind = "cede";
+				budgetShare = Math.max(ANNEX_SHARE, Math.min(0.72, occupiedFrac * 0.9));
+			}
+		}
 
 		const cells = loserCellsMap.get(loser) || [];
+		// Detect multi-victor coalition conquest so a large annexed country is cleanly partitioned
+		// along regional boundaries instead of handed wholesale to a single ally.
+		const totalOccupiedByWinners = Math.max(1, total - (heldOwn[loser] || 0));
+		let significantOccupiers = 0;
+		for (const [, occCnt] of gains) {
+			if (occCnt >= totalOccupiedByWinners * 0.2) significantOccupiers++;
+		}
+		const multiVictorAnnex =
+			kind === "annex" &&
+			!small &&
+			victorIds.length > 1 &&
+			significantOccupiers >= 2;
 		const regions =
-			kind === "annex"
+			kind === "annex" && !multiVictorAnnex
 				? []
 				: partitionCountryRegions(loser, cells, {
 						w,
@@ -348,7 +554,10 @@ export function runPeaceConference(input) {
 		fate.set(loser, {
 			kind,
 			lead,
-			budget: Math.round(total * ANNEX_SHARE),
+			small,
+			multiVictorAnnex,
+			occupiedFrac,
+			budget: Math.round(total * budgetShare),
 			total,
 			cells,
 			regions,
@@ -463,20 +672,58 @@ export function runPeaceConference(input) {
 		return { land: false, coastal: false };
 	};
 
-	// --- Step 2: Award small nations cleanly to the highest-war-score contiguous victor
-	const smallLosers = loserIds
+	// --- Step 2: Award annexed nations cleanly (single victor, or regional partition for coalitions)
+	const annexedLosers = loserIds
 		.filter((id) => fate.get(id)?.kind === "annex")
 		.sort((a, b) => a - b);
-	for (const loser of smallLosers) {
+	for (const loser of annexedLosers) {
 		const f = fate.get(loser);
+		if (f.multiVictorAnnex && f.regions.length > 1) {
+			const awardedCounts = new Map();
+			for (const reg of f.regions) {
+				let bestV = 0;
+				let bestOcc = -1;
+				for (const [v, cnt] of reg.occByWinner) {
+					if (
+						cnt > bestOcc ||
+						(cnt === bestOcc &&
+							(warScore.get(v) || 0) > (warScore.get(bestV) || 0))
+					) {
+						bestV = v;
+						bestOcc = cnt;
+					}
+				}
+				if (!bestV) bestV = f.lead;
+				reg.claimedBy = bestV;
+				for (const ci of reg.cells) currentOwner[ci] = bestV;
+				awardedCounts.set(
+					bestV,
+					(awardedCounts.get(bestV) || 0) + reg.cells.length,
+				);
+				coastalCache.delete(bestV);
+			}
+			let topWinner = f.lead;
+			let topCnt = -1;
+			for (const [v, cnt] of awardedCounts) {
+				if (cnt > topCnt) {
+					topCnt = cnt;
+					topWinner = v;
+				}
+			}
+			f.lead = topWinner;
+			continue;
+		}
 		let bestVictor = 0;
 		let bestTier = -1; // 2 = land-contiguous, 1 = coastal-contiguous, 0 = non-contiguous
 		let bestScore = -1;
 		for (const v of victorIds) {
 			const contig = checkContiguity(f.cells, loser, v);
 			const tier = contig.land ? 2 : contig.coastal ? 1 : 0;
-			const occBonus = (lostTo.get(loser)?.get(v) || 0) > 0 ? 1 : 0;
-			const sc = (warScore.get(v) || 0) + occBonus * 50;
+			const occCells = lostTo.get(loser)?.get(v) || 0;
+			const occBonus = occCells > 0 ? 1 : 0;
+			const reunifBonus = isReunificationPair(isoOf(loser), isoOf(v)) ? 500 : 0;
+			const sc =
+				(warScore.get(v) || 0) + occBonus * 50 + occCells * 0.2 + reunifBonus;
 			if (tier > bestTier || (tier === bestTier && sc > bestScore)) {
 				bestTier = tier;
 				bestScore = sc;
@@ -558,7 +805,17 @@ export function runPeaceConference(input) {
 			const f = fate.get(loser);
 			if (!f || f.kind === "annex") continue;
 			const regionCount = f.regions.length;
-			const maxPuppetRegions = regionCount <= 1 ? 0 : regionCount <= 3 ? 1 : 2;
+			const maxPuppetRegions =
+				peaceStyle === "puppets"
+					? regionCount <= 1
+						? 0
+						: regionCount <= 3
+							? 1
+							: 2
+					: regionCount <= 1
+						? 0
+						: Math.min(4, Math.max(2, Math.floor(regionCount * 0.42)));
+			const puppetMaxShare = peaceStyle === "puppets" ? 0.45 : 0.52;
 			if (f.kind === "puppet" && f.cededRegions >= maxPuppetRegions) continue;
 
 			for (const reg of f.regions) {
@@ -568,16 +825,25 @@ export function runPeaceConference(input) {
 					if (reg.isCapital) continue;
 					if (
 						f.cededRegions > 0 &&
-						f.cededCells + reg.cells.length > f.total * 0.45
+						f.cededCells + reg.cells.length > f.total * puppetMaxShare
 					) {
 						continue;
 					}
-					if (reg.cells.length > f.total * 0.45) continue;
+					if (reg.cells.length > f.total * puppetMaxShare) continue;
 					if (!keepsPuppetHeartlandContiguous(f.regions, reg.index)) continue;
 				} else if (f.kind === "cede") {
 					const winnerOccFrac =
 						reg.totalWinnerOcc / Math.max(1, reg.cells.length);
-					if (winnerOccFrac < 0.5) continue;
+					const minOcc = peaceStyle === "conquest" ? 0.4 : 0.5;
+					if (winnerOccFrac < minOcc) continue;
+					// Keep the surviving state's capital unless winners overwhelmingly hold territory
+					if (
+						reg.isCapital &&
+						f.regions.filter((r) => !r.claimedBy).length > 1 &&
+						(peaceStyle === "puppets" || f.occupiedFrac < 0.7)
+					) {
+						continue;
+					}
 					if (
 						f.cededCells > 0 &&
 						f.cededCells + reg.cells.length > f.budget * 1.15
