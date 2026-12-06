@@ -279,6 +279,63 @@ export function createInspectors(runtime) {
 		const hex = `#${toHex(rgba[0])}${toHex(rgba[1])}${toHex(rgba[2])}`;
 		runtime.inspectColorPicker.value = hex;
 
+		const liveStatusBox = document.getElementById("inspector-live-status");
+		const liveMetaEl = document.getElementById("inspector-live-meta");
+		const liveSparkBtn = document.getElementById("inspect-spark-war-btn");
+		if (liveStatusBox && liveMetaEl && liveSparkBtn) {
+			const showLive =
+				runtime.gameMode === "CONQUEST" &&
+				!runtime.godModeActive &&
+				typeof runtime.liveWorld?.getCountryLiveInfo === "function" &&
+				(runtime.gameState === "LIVE_PEACE" ||
+					runtime.gameState === "SIMULATING");
+			if (showLive) {
+				const info = runtime.liveWorld.getCountryLiveInfo(id);
+				const lines = [];
+				if (info?.war) {
+					lines.push(`At war: ${info.war.name}`);
+				} else if (info?.crisis) {
+					const other =
+						info.crisis.aggressorId === id
+							? info.crisis.targetName
+							: info.crisis.aggressorName;
+					lines.push(
+						`Border crisis vs ${other} (${Math.round(info.crisis.progress)}%)`,
+					);
+				} else {
+					lines.push("Status: At peace");
+				}
+				if (info?.standingPersonnel > 0 && !info?.war) {
+					const k =
+						info.standingPersonnel >= 1_000_000
+							? `${(info.standingPersonnel / 1_000_000).toFixed(2)}M`
+							: `${Math.round(info.standingPersonnel / 1_000)}K`;
+					lines.push(`Mobilizable force: ~${k}`);
+				}
+				if (info?.truces?.length) {
+					const top = info.truces
+						.slice(0, 2)
+						.map((t) => `${t.otherName} (${t.daysLeft}d)`)
+						.join(", ");
+					lines.push(`Truces: ${top}`);
+				} else if (info?.recoveringDays > 0) {
+					lines.push(`Post-war recovery: ${info.recoveringDays}d`);
+				}
+				liveMetaEl.textContent = lines.join(" · ");
+				const canSpark =
+					!info?.war &&
+					(runtime.liveWorld.getFreeSideSlots?.().length || 0) >= 2;
+				liveSparkBtn.style.display = canSpark ? "block" : "none";
+				liveSparkBtn.onclick = () => {
+					runtime.countryInspector.style.display = "none";
+					runtime.openSparkWarDrawer?.({ preselectCountryId: id });
+				};
+				liveStatusBox.style.display = "flex";
+			} else {
+				liveStatusBox.style.display = "none";
+			}
+		}
+
 		runtime.countryInspector.style.display = "block";
 		runtime.influenceLayer.render();
 	}

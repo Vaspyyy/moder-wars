@@ -210,6 +210,36 @@ pub extern "C" fn mw_apply_treaty(treaty_type: i32, winner_side: i32) {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn mw_set_persistent_mode(enabled: u32) {
+    let w = world_mut();
+    w.persistent_mode = enabled != 0;
+    if w.persistent_mode {
+        w.war_over = false;
+    }
+}
+
+/// Resize the settle exchange buffer to `len` u32s (`[cell_idx, new_owner, ...]`) and return its ptr.
+#[unsafe(no_mangle)]
+pub extern "C" fn mw_settle_buf_ptr(len: u32) -> *mut u32 {
+    let w = world_mut();
+    if w.settle_buf.len() < len as usize {
+        w.settle_buf.resize(len as usize, 0);
+    }
+    w.settle_buf.as_mut_ptr()
+}
+
+/// Apply the first `len` u32s of `settle_buf` and end all wars on sides in `side_mask`.
+#[unsafe(no_mangle)]
+pub extern "C" fn mw_settle_sides(side_mask: u32, len: u32) -> u32 {
+    let w = world_mut();
+    let n = (len as usize).min(w.settle_buf.len());
+    let data = core::mem::take(&mut w.settle_buf);
+    let disbanded = w.settle_sides((side_mask & 0xFF) as u8, &data[..n]);
+    w.settle_buf = data;
+    disbanded
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn mw_lend_lease(side: u32, manpower: f64, equipment: f32, fuel: f32) {
     world_mut().lend_lease(side as usize, manpower, equipment, fuel);
 }

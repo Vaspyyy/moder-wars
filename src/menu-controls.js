@@ -71,7 +71,8 @@ export function createMenuControls(runtime) {
 			if (
 				runtime.randomWarMode &&
 				(runtime.gameState === "SELECTING_P1" ||
-					runtime.gameState === "SELECTING_P2")
+					runtime.gameState === "SELECTING_P2" ||
+					runtime.gameState === "LIVE_PEACE")
 			) {
 				runtime.triggerRandomWar();
 			}

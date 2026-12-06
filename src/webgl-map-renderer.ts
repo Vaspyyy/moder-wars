@@ -738,8 +738,11 @@ void main() {
 
 	// Zoom-adaptive HOI4 counter sizing: sleek miniature flags along continental fronts
 	// when zoomed out, expanding smoothly to full readable NATO brigade counters up close.
+	// Standing peacetime garrisons (side == 15) render slightly sleeker so active wars pop.
 	float zoomScale = clamp(pow(1.24, u_camera.w - 3.2), 0.50, 2.35);
-	vec2 size = vec2(14.0, 9.6) * zoomScale;
+	bool isPeacetime = (side == 15) || ((flags & 64u) != 0u);
+	float roleScale = isPeacetime ? (((flags & 4u) != 0u) ? 0.94 : 0.80) : 1.0;
+	vec2 size = vec2(14.0, 9.6) * zoomScale * roleScale;
 
 	vec2 px = center + a_corner * size;
 	vec2 ndc = vec2((px.x / u_viewport.x) * 2.0 - 1.0, 1.0 - (px.y / u_viewport.y) * 2.0);
@@ -749,7 +752,9 @@ void main() {
 	v_flagRect = (country > 0 && country < 2048)
 		? texelFetch(u_flagRects, ivec2(country, 0), 0)
 		: vec4(0.0);
-	v_sideColor = texelFetch(u_paletteTex, ivec2(2040 + clamp(side, 0, 7), 1), 0);
+	v_sideColor = isPeacetime
+		? texelFetch(u_paletteTex, ivec2(clamp(country, 0, 2047), 0), 0)
+		: texelFetch(u_paletteTex, ivec2(2040 + clamp(side, 0, 7), 1), 0);
 	v_flags = float(flags);
 	v_str = a_str;
 	v_kind = float(kind);
@@ -779,6 +784,8 @@ void main() {
 	bool encircled = (flags & 2) != 0;
 	bool boosted = (flags & 4) != 0;
 	bool inBattle = (flags & 32) != 0;
+	bool peacetime = (flags & 64) != 0;
+	float baseAlpha = peacetime ? (boosted ? 0.94 : 0.78) : 1.0;
 
 	if (atSea) {
 		vec2 p = v_local;
@@ -819,35 +826,41 @@ void main() {
 	float bx = min(c.x, 1.0 - c.x);
 	float by = min(c.y, 1.0 - c.y);
 	if (bx < 0.032 || by < 0.048) {
-		outColor = vec4(0.04, 0.05, 0.06, 0.98);
+		outColor = vec4(0.04, 0.05, 0.06, 0.98 * baseAlpha);
 		return;
 	}
 
-	// Side-colored beveled frame (crimson on encirclement, warm gold when in active battle)
+	// Side-colored beveled frame (crimson on encirclement, warm gold when in active battle,
+	// muted slate-brass for standing peacetime garrisons, amber when mobilizing on a crisis border)
 	if (bx < 0.072 || by < 0.105) {
 		bool topLeftBevel = (c.x < 0.072 || c.y < 0.105);
-		vec3 baseEdge = encircled
-			? vec3(0.96, 0.20, 0.16)
-			: (inBattle
-				? vec3(0.96, 0.72, 0.24)
-				: (boosted
-					? mix(v_sideColor.rgb, vec3(0.92, 0.76, 0.34), 0.45)
-					: mix(v_sideColor.rgb, vec3(0.18, 0.20, 0.24), 0.18)));
+		vec3 baseEdge = peacetime
+			? (boosted ? vec3(0.92, 0.68, 0.24) : vec3(0.46, 0.44, 0.38))
+			: (encircled
+				? vec3(0.96, 0.20, 0.16)
+				: (inBattle
+					? vec3(0.96, 0.72, 0.24)
+					: (boosted
+						? mix(v_sideColor.rgb, vec3(0.92, 0.76, 0.34), 0.45)
+						: mix(v_sideColor.rgb, vec3(0.18, 0.20, 0.24), 0.18))));
 		vec3 col = topLeftBevel ? min(vec3(1.0), baseEdge * 1.24) : baseEdge * 0.56;
-		outColor = vec4(col, 0.99);
+		outColor = vec4(col, 0.99 * baseAlpha);
 		return;
 	}
 
 	// Bold left faction crest stripe for instant side identification
 	if (c.x < 0.155) {
 		float sheen = mix(1.16, 0.78, c.y);
-		outColor = vec4(min(vec3(1.0), v_sideColor.rgb * sheen), 1.0);
+		vec3 stripeCol = peacetime
+			? (boosted ? vec3(0.88, 0.64, 0.22) : mix(v_sideColor.rgb, vec3(0.32, 0.34, 0.38), 0.42))
+			: v_sideColor.rgb;
+		outColor = vec4(min(vec3(1.0), stripeCol * sheen), baseAlpha);
 		return;
 	}
 
 	// Crisp divider between faction stripe and flag
 	if (c.x < 0.175) {
-		outColor = vec4(0.05, 0.06, 0.07, 1.0);
+		outColor = vec4(0.05, 0.06, 0.07, baseAlpha);
 		return;
 	}
 
@@ -858,15 +871,18 @@ void main() {
 		float orgFill = clamp(v_org, 0.04, 1.0);
 		if (c.y < 0.805) {
 			// Real HOI4 Organization bar (emerald -> yellow -> crimson when collapsing)
-			vec3 orgCol = orgFill > 0.55
-				? vec3(0.36, 0.80, 0.40)
-				: (orgFill > 0.28 ? vec3(0.88, 0.78, 0.26) : vec3(0.92, 0.26, 0.22));
-			outColor = vec4(barX <= orgFill ? orgCol : vec3(0.07, 0.09, 0.10), 1.0);
+			vec3 orgCol = peacetime
+				? (boosted ? vec3(0.88, 0.74, 0.28) : vec3(0.42, 0.62, 0.46))
+				: (orgFill > 0.55
+					? vec3(0.36, 0.80, 0.40)
+					: (orgFill > 0.28 ? vec3(0.88, 0.78, 0.26) : vec3(0.92, 0.26, 0.22)));
+			outColor = vec4(barX <= orgFill ? orgCol : vec3(0.07, 0.09, 0.10), baseAlpha);
 		} else if (c.y < 0.835) {
-			outColor = vec4(0.04, 0.05, 0.06, 1.0);
+			outColor = vec4(0.04, 0.05, 0.06, baseAlpha);
 		} else {
 			// HOI4 Amber/Orange Strength bar
-			outColor = vec4(barX <= strFill ? vec3(0.90, 0.66, 0.22) : vec3(0.07, 0.09, 0.10), 1.0);
+			vec3 strCol = peacetime ? vec3(0.66, 0.56, 0.34) : vec3(0.90, 0.66, 0.22);
+			outColor = vec4(barX <= strFill ? strCol : vec3(0.07, 0.09, 0.10), baseAlpha);
 		}
 		return;
 	}
@@ -884,30 +900,37 @@ void main() {
 			vec2 uv = v_flagRect.xy + clamp(fuv, 0.0, 1.0) * v_flagRect.zw;
 			vec4 fc = texture(u_flagAtlas, uv);
 			float gloss = mix(1.05, 0.88, fuv.y);
-			outColor = vec4(fc.rgb * gloss, 1.0);
+			outColor = vec4(fc.rgb * gloss, baseAlpha);
 		} else {
-			outColor = vec4(mix(v_sideColor.rgb, vec3(0.16, 0.19, 0.22), 0.25), 1.0);
+			outColor = vec4(mix(v_sideColor.rgb, vec3(0.16, 0.19, 0.22), 0.25), baseAlpha);
 		}
 		return;
 	}
 
 	// Crisp divider between flag and NATO plate
 	if (c.x < 0.595) {
-		outColor = vec4(0.05, 0.06, 0.07, 1.0);
+		outColor = vec4(0.05, 0.06, 0.07, baseAlpha);
 		return;
 	}
 
-	// Right faction-tinted NATO Combined-Arms plate (lift saturation so muted countries pop!)
+	// Right faction-tinted NATO Combined-Arms plate (lift saturation so wartime counters pop;
+	// keep peacetime standing garrisons calm and recessed).
 	vec2 boxUv = vec2((c.x - 0.595) / 0.333, (c.y - 0.105) / 0.625);
 	float sideLuma = dot(v_sideColor.rgb, vec3(0.299, 0.587, 0.114));
-	vec3 vividSide = clamp(mix(vec3(sideLuma), v_sideColor.rgb, 1.48), 0.0, 1.0);
-	vec3 plateBase = mix(vividSide * 0.68, vec3(0.07, 0.09, 0.12), 0.18);
+	vec3 vividSide = peacetime
+		? clamp(mix(vec3(sideLuma), v_sideColor.rgb, 0.72), 0.0, 1.0)
+		: clamp(mix(vec3(sideLuma), v_sideColor.rgb, 1.48), 0.0, 1.0);
+	vec3 plateBase = peacetime
+		? mix(vividSide * 0.42, vec3(0.11, 0.13, 0.16), 0.56)
+		: mix(vividSide * 0.68, vec3(0.07, 0.09, 0.12), 0.18);
 	vec3 plate = plateBase * mix(1.18, 0.74, boxUv.y);
 	vec3 symCol = inBattle
 		? vec3(1.0, 0.88, 0.44)
-		: (kind == 1
-			? vec3(0.99, 0.90, 0.58)
-			: vec3(0.98, 0.96, 0.91));
+		: (peacetime
+			? (boosted ? vec3(0.98, 0.84, 0.46) : vec3(0.84, 0.82, 0.76))
+			: (kind == 1
+				? vec3(0.99, 0.90, 0.58)
+				: vec3(0.98, 0.96, 0.91)));
 	bool drawSym = false;
 	if (kind == 1) {
 		// NATO Armor: elongated track oval
@@ -932,7 +955,7 @@ void main() {
 		bool inInset = boxUv.x > 0.15 && boxUv.x < 0.85 && boxUv.y > 0.15 && boxUv.y < 0.85;
 		drawSym = inInset && crossLine < 0.13;
 	}
-	outColor = vec4(drawSym ? symCol : plate, 1.0);
+	outColor = vec4(drawSym ? symCol : plate, baseAlpha);
 }
 `;
 
@@ -2074,7 +2097,7 @@ export class WebGLMapRenderer {
 			outF32[off + 5] = avgStr;
 			idx++;
 
-			if (cl.count > 1) {
+			if (cl.count > 1 && cl.side !== 15) {
 				badges.push({
 					prevLat,
 					prevLng,

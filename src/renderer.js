@@ -495,7 +495,15 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 				}
 			}
 			if (frame.units) {
-				this._glRenderer.uploadUnits(frame.units);
+				const liveGarrisons =
+					this._liveWorld?.enabled &&
+					gameMode !== "EDITOR" &&
+					gameMode !== "EDITOR_TEST";
+				this._glRenderer.uploadUnits(
+					liveGarrisons
+						? this._liveWorld.mergeWithWasmUnits(frame.units)
+						: frame.units,
+				);
 			}
 			if (
 				frame.coarseOverlay?.length &&
@@ -524,6 +532,37 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 		this._glRenderer?.clearCoarseOverlay?.();
 		this._gridDirty = true;
 		this._labelsDirty = true;
+	},
+
+	/** Attach the live-world controller so peacetime garrisons and border crises render seamlessly. */
+	setLiveWorldOverlay: function (liveWorldInstance) {
+		this._liveWorld = liveWorldInstance || null;
+		this._invalidLayers |= RENDER_LAYERS.DYNAMIC | RENDER_LAYERS.OVERLAYS;
+	},
+
+	/** Hit-test an active diplomatic crisis flashpoint marker near a clicked coordinate. */
+	findCrisisAtLatLng: function (latlng) {
+		if (!this._map || !latlng || !this._liveWorld?.enabled) return null;
+		const crises = this._liveWorld.getCrises?.() || [];
+		if (!crises.length) return null;
+		const clickPt = this._map.latLngToContainerPoint(
+			mapRuntime.latLng(latlng.lat, latlng.lng),
+		);
+		let best = null;
+		let bestDistSq = 22 * 22;
+		for (const c of crises) {
+			if (!Number.isFinite(c.borderLat) || !Number.isFinite(c.borderLng))
+				continue;
+			const pt = this._map.latLngToContainerPoint(
+				mapRuntime.latLng(c.borderLat, c.borderLng),
+			);
+			const d2 = (pt.x - clickPt.x) ** 2 + (pt.y - clickPt.y) ** 2;
+			if (d2 <= bestDistSq) {
+				bestDistSq = d2;
+				best = c;
+			}
+		}
+		return best;
 	},
 
 	addPocketWipeCallout: function (info) {
@@ -799,7 +838,13 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 			}
 		};
 
-		if (viewMode === "FLAG") {
+		if (
+			viewMode === "FLAG" ||
+			(this._liveWorld?.enabled &&
+				showUnitsVisually &&
+				gameMode !== "EDITOR" &&
+				gameMode !== "EDITOR_TEST")
+		) {
 			for (let i = 0; i < countryMetadata.length; i++) {
 				uploadMeta(countryMetadata[i]);
 			}
@@ -989,9 +1034,17 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 				this._glRenderer.decayFades(14);
 			}
 
-			// Upload non-WASM units when paused / editor
+			// Upload non-WASM units (standing peacetime garrisons in live mode, or editor units)
 			if (!usingWasmBuffers && !replay) {
-				this._syncEditorUnitsToGpu();
+				if (
+					this._liveWorld?.enabled &&
+					gameMode !== "EDITOR" &&
+					gameMode !== "EDITOR_TEST"
+				) {
+					this._glRenderer.uploadUnits(this._liveWorld.getPackedGarrisons());
+				} else {
+					this._syncEditorUnitsToGpu();
+				}
 			}
 
 			// Upload instanced cities, battles, explosions
@@ -1255,6 +1308,17 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 			this._drawUnitStackBadges(ctx, project, zoom, width, height);
 		}
 
+		// Live-world brewing border crisis markers
+		if (
+			!this._replayView &&
+			!cinematicMode &&
+			gameMode !== "EDITOR" &&
+			gameMode !== "EDITOR_TEST" &&
+			this._liveWorld?.enabled
+		) {
+			this._drawCrisisMarkers(ctx, project, zoom, width, height);
+		}
+
 		// Theater frontline strength plaques when zoomed out (hide noisy 1K pills at tactical zoom)
 		if (isWar && !hideCurvedLabels && zoom < 6.8) {
 			this._drawFrontSoldierCounts(
@@ -1280,6 +1344,87 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 			this.drawCasualtiesOnCanvas(ctx);
 		}
 
+		ctx.restore();
+	},
+
+	_drawCrisisMarkers: function (ctx, project, zoom, width, height) {
+		const crises = this._liveWorld?.getCrises?.();
+		if (!crises?.length) return;
+		const now = performance.now();
+		const pulse = 0.5 + 0.5 * Math.sin(now * 0.0045);
+		ctx.save();
+		for (const c of crises) {
+			if (!Number.isFinite(c.borderLat) || !Number.isFinite(c.borderLng))
+				continue;
+			const pt = project(c.borderLat, c.borderLng);
+			if (pt.x < -80 || pt.x > width + 80 || pt.y < -80 || pt.y > height + 80) {
+				continue;
+			}
+			const isUltimatum = c.stage === "ULTIMATUM";
+			const isBuildup = c.stage === "BUILDUP";
+			const pct = Math.max(0, Math.min(1, (c.progress || 0) / 100));
+			const strokeCol = isUltimatum
+				? "rgba(236, 98, 64, 0.95)"
+				: isBuildup
+					? "rgba(232, 178, 66, 0.92)"
+					: "rgba(212, 184, 118, 0.78)";
+			const glowCol = isUltimatum
+				? `rgba(236, 98, 64, ${0.14 + pulse * 0.22})`
+				: `rgba(232, 178, 66, ${0.1 + pulse * 0.16})`;
+
+			// Outer pulsing tension halo
+			const r = isUltimatum ? 13 : 11;
+			ctx.beginPath();
+			ctx.arc(pt.x, pt.y, r + 4 + pulse * 5, 0, Math.PI * 2);
+			ctx.fillStyle = glowCol;
+			ctx.fill();
+
+			// Dark brass circular plate
+			ctx.beginPath();
+			ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+			ctx.fillStyle = "rgba(18, 20, 24, 0.88)";
+			ctx.fill();
+			ctx.lineWidth = 1.4;
+			ctx.strokeStyle = "rgba(196, 166, 102, 0.45)";
+			ctx.stroke();
+
+			// Escalation progress ring
+			ctx.beginPath();
+			ctx.arc(
+				pt.x,
+				pt.y,
+				r - 0.5,
+				-Math.PI / 2,
+				-Math.PI / 2 + pct * Math.PI * 2,
+			);
+			ctx.lineWidth = 2.4;
+			ctx.strokeStyle = strokeCol;
+			ctx.stroke();
+
+			// Crisp exclamation/flashpoint glyph inside
+			ctx.fillStyle = isUltimatum ? "#ffd7cc" : "#f4e2b8";
+			ctx.font = "700 11px 'IBM Plex Mono', monospace";
+			ctx.textAlign = "center";
+			ctx.textBaseline = "middle";
+			ctx.fillText("!", pt.x, pt.y + 0.5);
+
+			// Compact caption below when zoomed in or at ultimatum stage
+			if (zoom >= 3.2 || isUltimatum) {
+				const tag = `${c.aggressorName}–${c.targetName} ${Math.round(pct * 100)}%`;
+				ctx.font = "600 10px 'Inter', system-ui, sans-serif";
+				const tw = ctx.measureText(tag).width + 10;
+				const py = pt.y + r + 11;
+				ctx.fillStyle = "rgba(14, 16, 20, 0.84)";
+				ctx.strokeStyle = strokeCol;
+				ctx.lineWidth = 1;
+				ctx.beginPath();
+				ctx.roundRect(pt.x - tw * 0.5, py - 8, tw, 16, 3);
+				ctx.fill();
+				ctx.stroke();
+				ctx.fillStyle = "#efe6d0";
+				ctx.fillText(tag, pt.x, py + 0.5);
+			}
+		}
 		ctx.restore();
 	},
 

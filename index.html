@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' blob:; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; worker-src 'self';">
-    <title>MW-V1.1.0</title>
+    <title>MW-V1.2.0</title>
     <link rel="stylesheet" href="styles/style.css">
 </head>
 <body>
@@ -62,6 +62,15 @@
 <span>Pause on Major Headlines</span>
 </label>
 <small>Front-page news (fallen capitals, capitulations, treaties) pauses the war until you resume it.</small>
+</div><div class="setting-group">
+<label for="live-world-pace-select">Autonomous World Pace</label>
+<select id="live-world-pace-select">
+<option value="manual">Manual Only (no AI-started wars)</option>
+<option value="calm">Calm (rare regional crises)</option>
+<option value="balanced" selected="">Balanced (concurrent regional wars)</option>
+<option value="volatile">Volatile (frequent flashpoints)</option>
+</select>
+<small>Controls how often AI nations build up border crises and spark wars on the running clock.</small>
 </div></div>
 <!-- Engine Tab -->
 <div class="settings-tab-pane" id="settings-tab-eng" style="display:none"><div class="setting-group">
@@ -502,7 +511,7 @@
 
 </div>
 
-<details class="hud-menu" id="hud-menu"><summary>COMMAND</summary><div class="hud-menu-content"><strong class="hud-menu-heading">Operations</strong><button class="start-btn hud-action hud-action--warning hud-action--wide hud-start-hidden" id="quick-restart-btn" title="Instantly reset borders and war state to scenario start">Restart War</button><button class="mini-btn hud-action hud-action--danger hud-reload-action hud-start-hidden" id="restart-scenario-btn" title="Reload the entire scenario from disk">Reload Scenario</button><strong class="hud-menu-heading">Command Tools</strong><button class="mini-btn hud-action hud-action--god hud-start-hidden" id="god-mode-btn">Sandbox Mode</button><button class="mini-btn hud-action hud-action--danger hud-start-hidden" id="god-bomb-btn">AIRSTRIKE: OFF</button><button class="mini-btn hud-action hud-action--success hud-start-hidden" data-i18n="DIPLOMACY" id="force-peace-btn">Diplomacy</button><strong class="hud-menu-heading">System</strong><button class="mini-btn hud-action" id="chronicle-btn" type="button" title="Every war of this campaign, with timelapse replays">Chronicle</button><button class="mini-btn hud-action" id="news-archive-btn" type="button" title="View front-page dispatches and telegraph wires">Dispatches</button><button class="mini-btn hud-action hud-action--icon" id="ingame-settings-btn" title="Open Settings">Settings</button><button class="mini-btn hud-action hud-action--icon" id="mute-btn" title="Toggle Mute">Sound: On</button><button class="mini-btn hud-action hud-action--neutral-alt" id="leaderboard-btn" title="Open Global Leaderboard">Leaderboard</button><button class="mini-btn hud-action hud-action--neutral" id="main-menu-btn" title="Return to Main Menu">Main Menu</button><button class="mini-btn hud-action" id="help-btn" type="button">How to Play</button><button class="mini-btn hud-action" id="fullscreen-btn" type="button">Fullscreen</button></div></details>
+<details class="hud-menu" id="hud-menu"><summary>COMMAND</summary><div class="hud-menu-content"><strong class="hud-menu-heading">Operations</strong><button class="mini-btn hud-action hud-action--neutral-alt" id="spark-war-menu-btn" type="button" title="Open the non-blocking Conflict Setup drawer to start a custom war">Spark War</button><button class="start-btn hud-action hud-action--warning hud-action--wide hud-start-hidden" id="quick-restart-btn" title="Instantly reset borders and war state to scenario start">Restart War</button><button class="mini-btn hud-action hud-action--danger hud-reload-action hud-start-hidden" id="restart-scenario-btn" title="Reload the entire scenario from disk">Reload Scenario</button><strong class="hud-menu-heading">Command Tools</strong><button class="mini-btn hud-action hud-action--god hud-start-hidden" id="god-mode-btn">Sandbox Mode</button><button class="mini-btn hud-action hud-action--danger hud-start-hidden" id="god-bomb-btn">AIRSTRIKE: OFF</button><button class="mini-btn hud-action hud-action--success hud-start-hidden" data-i18n="DIPLOMACY" id="force-peace-btn">Diplomacy</button><strong class="hud-menu-heading">System</strong><button class="mini-btn hud-action" id="chronicle-btn" type="button" title="Every war of this campaign, with timelapse replays">Chronicle</button><button class="mini-btn hud-action" id="news-archive-btn" type="button" title="View front-page dispatches and telegraph wires">Dispatches</button><button class="mini-btn hud-action hud-action--icon" id="ingame-settings-btn" title="Open Settings">Settings</button><button class="mini-btn hud-action hud-action--icon" id="mute-btn" title="Toggle Mute">Sound: On</button><button class="mini-btn hud-action hud-action--neutral-alt" id="leaderboard-btn" title="Open Global Leaderboard">Leaderboard</button><button class="mini-btn hud-action hud-action--neutral" id="main-menu-btn" title="Return to Main Menu">Main Menu</button><button class="mini-btn hud-action" id="help-btn" type="button">How to Play</button><button class="mini-btn hud-action" id="fullscreen-btn" type="button">Fullscreen</button></div></details>
 <button class="mini-btn hud-action hud-action--compact hud-action--neutral-alt hud-minimize-action" id="minimize-status-btn" type="button" aria-label="Minimize command bar" aria-expanded="true" title="Minimize command bar"><svg class="hud-minimize-chevron" aria-hidden="true" viewBox="0 0 16 16" width="14" height="14"><path d="M4 10l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
 </div>
 </div>
@@ -528,16 +537,29 @@
                         Conflict Setup
                     </h3>
                 </div>
-                <button
-                    id="minimize-setup-btn"
-                    class="mini-btn experiment-icon-btn"
-                    type="button"
-                    aria-label="Collapse conflict setup"
-                    title="Collapse conflict setup"
-                >
-                    −
-                </button>
+                <div class="setup-header-actions">
+                    <button
+                        id="minimize-setup-btn"
+                        class="mini-btn experiment-icon-btn"
+                        type="button"
+                        aria-label="Collapse conflict setup"
+                        title="Collapse conflict setup"
+                    >
+                        −
+                    </button>
+                    <button
+                        id="close-setup-drawer-btn"
+                        class="mini-btn experiment-icon-btn"
+                        type="button"
+                        aria-label="Close conflict setup"
+                        title="Close drawer (Esc)"
+                        hidden
+                    >
+                        ×
+                    </button>
+                </div>
             </header>
+            <div id="setup-concurrent-banner" class="setup-concurrent-banner" hidden></div>
 
             <div id="setup-basic" class="experiment-basic" aria-label="Basic conflict setup">
                 <div class="experiment-basic-grid">
@@ -753,6 +775,7 @@
             </header>
 
             <div id="war-desk-body" class="war-desk-body">
+                <div id="war-desk-tabs" class="war-desk-tabs" role="tablist" aria-label="Active wars" hidden></div>
                 <div id="war-desk-summary" class="war-desk-summary" hidden></div>
                 <section
                     id="war-desk-overview-panel"
@@ -761,7 +784,13 @@
                 >
                     <div id="war-desk-overview-metrics" class="war-desk-metrics"></div>
                 </section>
-
+                <section
+                    id="war-desk-world-affairs"
+                    class="war-desk-world-affairs"
+                    aria-label="World Affairs"
+                    hidden
+                ></section>
+                <div id="war-desk-live-footer" class="war-desk-live-footer" hidden></div>
             </div>
         </aside>
 
@@ -1194,6 +1223,11 @@
                 <button id="inspect-buff-btn" class="mini-btn">
                     BUFF: NONE
                 </button>
+
+                <div id="inspector-live-status" class="inspector-live-status" style="display: none">
+                    <div id="inspector-live-meta" class="inspector-live-meta"></div>
+                    <button id="inspect-spark-war-btn" class="mini-btn inspector-spark-btn" type="button">Spark War with Nation</button>
+                </div>
 
                 <div id="vassal-status-display" style="display: none">
                     Vassal of: <span id="overlord-name-disp">None</span>

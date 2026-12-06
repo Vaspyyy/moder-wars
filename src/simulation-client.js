@@ -20,6 +20,7 @@ import {
 	EVENT_CAPITULATION,
 	EVENT_EXPLOSION,
 	EVENT_POCKET_WIPE,
+	EVENT_SIDE_WAR_END,
 	EVENT_TREATY_OFFER,
 	EVENT_WAR_OVER,
 	SIDE_STATS_STRIDE,
@@ -180,6 +181,7 @@ function buildWasmInitPayload(runtime, continuity = null) {
 		mountainsEnabled: Boolean(runtime.mountainsEnabled),
 		bombsDisabled: Boolean(runtime.bombsDisabled),
 		peaceTreatiesDisabled: Boolean(runtime.peaceTreatiesDisabled),
+		persistentMode: Boolean(runtime.liveWorldEnabled),
 		dayOfYear: computeDayOfYear(runtime.gameTimeDate),
 		warGraceTicks: runtime.CONFIG?.WAR_GRACE_TICKS || 600,
 		maxUnitsPerSide: runtime.CONFIG?.MAX_UNITS_PER_SIDE || 6000,
@@ -208,8 +210,10 @@ function buildWasmInitPayload(runtime, continuity = null) {
 }
 
 function buildControlSnapshot(runtime) {
-	const paused =
-		Boolean(runtime.isPaused) || runtime.gameState !== "SIMULATING";
+	const liveActive =
+		runtime.gameState === "SIMULATING" ||
+		(Boolean(runtime.liveWorldEnabled) && runtime.gameState === "LIVE_PEACE");
+	const paused = Boolean(runtime.isPaused) || !liveActive;
 	const speed = runtime.simSpeed || 1;
 	const dayBucket =
 		Math.floor(computeDayOfYear(runtime.gameTimeDate) / 10) * 10 + 5;
@@ -728,14 +732,19 @@ export function createSimulationClient(
 		runtime.influenceLayer?.invalidate?.(runtime.RENDER_LAYERS?.ALL ?? 31);
 	}
 
-	/** Every nation that fought this war (capitulated ones included) with its side. */
-	function warCombatants() {
+	/** Every nation that fought this war (or `sideMask` subset), capitulated ones included. */
+	function warCombatants(sideMask = null) {
+		const inMask = (s) =>
+			sideMask == null || (s >= 0 && (sideMask & (1 << s)) !== 0);
 		const bySide = new Map();
 		for (const c of runtime.initialCombatants || []) {
-			if (c?.id > 0 && c.sideIndex >= 0) bySide.set(c.id, c.sideIndex);
+			if (c?.id > 0 && c.sideIndex >= 0 && inMask(c.sideIndex)) {
+				bySide.set(c.id, c.sideIndex);
+			}
 		}
 		const current = new Set();
 		(runtime.sides || []).forEach((list, s) => {
+			if (!inMask(s)) return;
 			for (const c of list || []) {
 				if (!(c?.id > 0)) continue;
 				bySide.set(c.id, s);
@@ -752,40 +761,75 @@ export function createSimulationClient(
 	}
 
 	/**
-	 * Ends the war on the map. Victories and negotiated peace go through the AI peace
-	 * conference (annexation, puppets, cessions, liberation, DMZs); white peace leaves
-	 * sovereign borders untouched. Returns the settlement, or null for white peace.
+	 * Ends the war on the map (or a single independent war identified by `sideMask`).
+	 * Victories and negotiated peace go through the AI peace conference (annexation,
+	 * puppets, cessions, liberation, DMZs); white peace leaves sovereign borders untouched.
+	 * Returns `{ settlement, ownerPairs }` when `returnDiff` is true, else `settlement` (or null).
 	 */
-	function commitTreatyBorders(treatyType, winnerSide) {
+	function commitTreatyBorders(
+		treatyType,
+		winnerSide,
+		{ sideMask = null, keepWasmFrame = false, returnDiff = false } = {},
+	) {
 		const ctrl = runtime.worldControlMap;
 		const occ = runtime.primaryOccupierMap;
 		const dom = runtime.dominantSideMap;
 		const land = runtime.landMask;
-		if (!ctrl?.length || !land?.length) return null;
+		if (!ctrl?.length || !land?.length) {
+			return returnDiff
+				? { settlement: null, ownerPairs: new Uint32Array(0) }
+				: null;
+		}
 
 		const isWhitePeace = treatyType === 2;
+		const { combatants, capitulated } = warCombatants(sideMask);
+		const scopedCombatantIds = new Set(
+			combatants.map((c) => c.id).filter((id) => id > 0),
+		);
+		const cellInScope = (i) => {
+			if (land[i] !== 2) return false;
+			if (sideMask == null) return true;
+			const cid = ctrl[i];
+			const oid = occ ? occ[i] : 0;
+			if (scopedCombatantIds.has(cid)) return true;
+			if (oid > 0 && scopedCombatantIds.has(oid)) {
+				const sovSide = countrySideLookup[cid] ?? -1;
+				if (sovSide < 0 || (sideMask & (1 << sovSide)) !== 0) return true;
+			}
+			const d = dom ? dom[i] : -1;
+			if (d >= 0 && (sideMask & (1 << d)) !== 0) {
+				const sovSide = countrySideLookup[cid] ?? -1;
+				if (sovSide < 0 || (sideMask & (1 << sovSide)) !== 0) return true;
+			}
+			return false;
+		};
 		let settlement = null;
-		if (!isWhitePeace) {
-			const { combatants, capitulated } = warCombatants();
+		if (!isWhitePeace && combatants.length > 0) {
 			const w = runtime.gridWidth;
 			const h = runtime.gridHeight;
 			const len = Math.min(ctrl.length, w * h);
 			const prewar =
+				sideMask == null &&
 				runtime.initialWorldControlMapSnapshot?.length >= len
 					? runtime.initialWorldControlMapSnapshot
 					: null;
 			const ownerSource = prewar || ctrl;
-			const combatantIds = new Set(
-				combatants.map((c) => c.id).filter((id) => id > 0),
-			);
+			const combatantIds = scopedCombatantIds;
 
 			let minX = w;
 			let maxX = -1;
 			let minY = h;
 			let maxY = -1;
+			const scopedLand = sideMask != null ? new Uint8Array(land.length) : land;
+			if (sideMask != null) {
+				for (let i = 0; i < len; i++) {
+					if (land[i] === 0) continue;
+					scopedLand[i] = cellInScope(i) ? 2 : 1;
+				}
+			}
 			for (let i = 0; i < len; i++) {
-				if (land[i] === 0) continue;
-				if (land[i] !== 2 && !combatantIds.has(ownerSource[i])) continue;
+				if (scopedLand[i] === 0) continue;
+				if (scopedLand[i] !== 2 && !combatantIds.has(ownerSource[i])) continue;
 				const x = i % w;
 				const y = (i - x) / w;
 				if (x < minX) minX = x;
@@ -852,7 +896,7 @@ export function createSimulationClient(
 			settlement = runPeaceConference({
 				ctrl,
 				occ: occ || null,
-				land,
+				land: scopedLand,
 				deJure: runtime.deJureMap || null,
 				prewar,
 				gridWidth: w,
@@ -908,9 +952,15 @@ export function createSimulationClient(
 			);
 		}
 		const warZone = new Uint8Array(ctrl.length);
+		const preCommitOwners = returnDiff ? new Uint16Array(ctrl.length) : null;
+		const warIndices = returnDiff ? [] : null;
 		for (let i = 0; i < ctrl.length; i++) {
-			if (land[i] !== 2) continue;
+			if (!cellInScope(i)) continue;
 			warZone[i] = 1;
+			if (preCommitOwners) {
+				preCommitOwners[i] = ctrl[i];
+				warIndices.push(i);
+			}
 			if (settlement) ctrl[i] = settlement.finalOwner[i];
 			land[i] = 1;
 			if (occ) occ[i] = 0;
@@ -921,15 +971,88 @@ export function createSimulationClient(
 		if (!isWhitePeace) {
 			smoothWarzoneBorders(warZone);
 		}
+		let ownerPairs = null;
+		if (returnDiff) {
+			const changed = [];
+			for (let k = 0; k < warIndices.length; k++) {
+				const idx = warIndices[k];
+				if (ctrl[idx] !== preCommitOwners[idx]) {
+					changed.push(idx, ctrl[idx]);
+				}
+			}
+			ownerPairs = new Uint32Array(changed);
+		}
 		syncCitiesOwnershipFromControlMap();
 		syncPopulationsFromControlMap();
 		runtime.countryLabelAnchors?.clear?.();
 		runtime.adjacencyCache = null;
 		runtime.generateProvinces?.();
 		runtime.recalculateAllBounds?.(true);
-		runtime.influenceLayer?.clearWasmFrame?.();
+		if (!keepWasmFrame) {
+			runtime.influenceLayer?.clearWasmFrame?.();
+		}
 		runtime.influenceLayer?.invalidate?.(runtime.RENDER_LAYERS?.ALL ?? 31);
+		if (returnDiff) {
+			return { settlement, ownerPairs };
+		}
 		return settlement;
+	}
+
+	/** Settle one independent war in-place while keeping other concurrent wars ticking. */
+	function settleWarSides(sideMask, treatyType = 3, winnerSide = -1) {
+		const mask = sideMask & 0xff;
+		if (!mask) return null;
+		const { combatants } = warCombatants(mask);
+		const settledIds = new Set(combatants.map((c) => c.id));
+		let remainingSides = 0;
+		for (let s = 0; s < (runtime.sides || []).length; s++) {
+			if ((mask & (1 << s)) === 0 && (runtime.sides[s]?.length || 0) > 0) {
+				remainingSides++;
+			}
+		}
+		const keepWasmFrame = remainingSides > 0;
+		const { settlement, ownerPairs } = commitTreatyBorders(
+			treatyType,
+			winnerSide,
+			{ sideMask: mask, keepWasmFrame, returnDiff: true },
+		);
+
+		for (const cid of settledIds) {
+			capitalsTakenByCountry.delete(cid);
+		}
+		if (Array.isArray(runtime.initialCombatants)) {
+			runtime.initialCombatants = runtime.initialCombatants.filter(
+				(c) => !(c?.sideIndex >= 0 && (mask & (1 << c.sideIndex)) !== 0),
+			);
+		}
+		for (let s = 0; s < (runtime.sides || []).length; s++) {
+			if ((mask & (1 << s)) !== 0) {
+				runtime.sides[s] = [];
+				if (runtime.sideSoldiers) runtime.sideSoldiers[s] = 0;
+				if (runtime.initialSideSoldiers) runtime.initialSideSoldiers[s] = 0;
+				if (runtime.sideRecruitableManpower)
+					runtime.sideRecruitableManpower[s] = 0;
+				if (runtime.sideCasualties) runtime.sideCasualties[s] = 0;
+				if (runtime._cachedSideUnitCounts) runtime._cachedSideUnitCounts[s] = 0;
+				if (runtime._cachedSideSoldierEsts)
+					runtime._cachedSideSoldierEsts[s] = 0;
+				if (runtime.hostilityMatrix && runtime.MAX_SIDES) {
+					const maxS = runtime.MAX_SIDES;
+					for (let o = 0; o < maxS; o++) {
+						runtime.hostilityMatrix[s * maxS + o] = 0;
+						runtime.hostilityMatrix[o * maxS + s] = 0;
+					}
+				}
+			}
+		}
+		refreshSideLookup();
+		if (active) {
+			command(
+				{ type: "SETTLE_SIDES", sideMask: mask, ownerPairs },
+				ownerPairs?.buffer ? [ownerPairs.buffer] : undefined,
+			);
+		}
+		return { settlement, combatants, remainingSides };
 	}
 
 	function dispatchEvents(events) {
@@ -987,6 +1110,11 @@ export function createSimulationClient(
 					lat: b / 100,
 					capturedMen: Math.max(0, c),
 				});
+			} else if (type === EVENT_SIDE_WAR_END) {
+				const treatyType = a;
+				const winnerSide = b;
+				const sideMask = c & 0xff;
+				onEvent("onSideWarEnd", { treatyType, winnerSide, sideMask });
 			} else if (type === EVENT_WAR_OVER) {
 				const treatyType = a;
 				const winnerSide = b;
@@ -1521,7 +1649,20 @@ export function createSimulationClient(
 		return true;
 	}
 
-	function command(cmd) {
+	function setHostile(a, b, hostile = true) {
+		if (!active) return false;
+		const maxS = runtime.MAX_SIDES || 8;
+		if (a < 0 || b < 0 || a >= maxS || b >= maxS || a === b) return false;
+		if (runtime.hostilityMatrix) {
+			const v = hostile ? 1 : 0;
+			runtime.hostilityMatrix[a * maxS + b] = v;
+			runtime.hostilityMatrix[b * maxS + a] = v;
+		}
+		command({ type: "SET_HOSTILE", a, b, hostile: Boolean(hostile) });
+		return true;
+	}
+
+	function command(cmd, transferables) {
 		if (!active || !cmd) return;
 		let normalized = cmd;
 		if (cmd.type === "APPLY_TREATY") {
@@ -1535,7 +1676,14 @@ export function createSimulationClient(
 			};
 		}
 		if (worker) {
-			worker.postMessage({ type: "COMMAND", epoch, command: normalized });
+			if (Array.isArray(transferables) && transferables.length > 0) {
+				worker.postMessage(
+					{ type: "COMMAND", epoch, command: normalized },
+					transferables,
+				);
+			} else {
+				worker.postMessage({ type: "COMMAND", epoch, command: normalized });
+			}
 		} else if (localEngine) {
 			if (normalized.type === "APPLY_TREATY") {
 				localEngine.applyTreaty(normalized.treatyType, normalized.winnerSide);
@@ -1562,6 +1710,20 @@ export function createSimulationClient(
 					normalized.pop ?? 0,
 					normalized.manpower ?? 0,
 				);
+			} else if (normalized.type === "SET_HOSTILE") {
+				localEngine.setHostile(
+					normalized.a ?? 0,
+					normalized.b ?? 0,
+					normalized.hostile !== false,
+				);
+			} else if (normalized.type === "SET_PERSISTENT_MODE") {
+				localEngine.setPersistentMode(Boolean(normalized.enabled));
+			} else if (normalized.type === "SETTLE_SIDES") {
+				localEngine.settleSides(
+					normalized.sideMask ?? 0,
+					normalized.ownerPairs || null,
+				);
+				applyBinaryFrame(localEngine.extractFrame(true, 0, 0));
 			}
 		}
 	}
@@ -1601,6 +1763,8 @@ export function createSimulationClient(
 		edit,
 		command,
 		joinWar,
+		setHostile,
+		settleWarSides,
 		syncControls,
 		preloadPeaceGeodata: () =>
 			preloadPeaceGeodata({

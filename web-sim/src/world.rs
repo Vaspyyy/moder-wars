@@ -26,6 +26,7 @@ pub const EVENT_EXPLOSION: i32 = 3; // a = lat*1000, b = lng*1000
 pub const EVENT_TREATY_OFFER: i32 = 4; // a = proposer_side, b = will_accept (0/1)
 pub const EVENT_POCKET_WIPE: i32 = 5; // a = lng*100, b = lat*100, c = captured_men
 pub const EVENT_CAPITAL_FALLEN: i32 = 6; // a = country_id, b = new holder country_id, c = holder side
+pub const EVENT_SIDE_WAR_END: i32 = 7; // a = treaty_type (1=FULL_CAP, 2=WHITE_PEACE), b = winner_side (-1 if none), c = ended side bitmask
 
 /// Per-side stats stride in `side_stats_out: Vec<f64>`:
 /// `[units, soldiers, recruitable, casualties, controlled_cells, cities, war_phase, active]`
@@ -78,6 +79,9 @@ pub fn equipment_cost(kind: u8) -> f32 {
 pub struct Country {
     pub id: u16,
     pub side: i8,
+    /// Last side joined in an unsettled war (-1 once settled), preventing mid-war re-entry
+    /// of capitulated nations while allowing them to fight again in later wars.
+    pub last_side: i8,
     pub active: bool,
     pub role: u8,     // 0 = OFFENSE, 1 = SUPPORT
     pub strategy: u8, // 0 = BALANCED, 1 = DEFENSIVE, 2 = AGGRESSIVE, 3 = BLITZ, 4 = TURTLE
@@ -156,6 +160,11 @@ pub struct World {
 
     pub tick: u32,
     pub war_over: bool,
+    /// When true, the world never freezes globally on `war_over`; instead independent
+    /// hostility components emit `EVENT_SIDE_WAR_END` and side slots recycle via `settle_sides`.
+    pub persistent_mode: bool,
+    /// Bitmask of sides whose war-end event was already emitted and awaits JS settlement.
+    pub pending_settle_mask: u8,
     pub config_flags: u32,
     pub war_grace_ticks: u32,
     pub max_units_per_side: u32,
@@ -175,6 +184,8 @@ pub struct World {
     pub side_prev_cells: [u32; MAX_SIDES],
     pub last_capitulation_tick: u32,
     pub last_treaty_tick: u32,
+    pub side_start_tick: [u32; MAX_SIDES],
+    pub side_last_treaty_tick: [u32; MAX_SIDES],
 
     pub countries: Vec<Country>,
     /// Lookup from `country_id` -> index in `self.countries` (or `u16::MAX` if absent).
@@ -207,6 +218,8 @@ pub struct World {
     pocket_wipe_acc_n: u32,
     /// Exchange buffer for `export_continuity` / `import_continuity` (JS handoffs).
     pub continuity_buf: Vec<f64>,
+    /// Exchange buffer for `settle_sides` `[cell_idx, new_owner_id, ...]` diffs.
+    pub settle_buf: Vec<u32>,
     /// Recently flipped warzone cell indices queued for local frontline smoothing.
     recent_flipped: Vec<u32>,
     /// Reusable scratch buffers for `smooth_live_frontline`.
@@ -242,6 +255,8 @@ impl World {
             rng: Rng::new(seed),
             tick: 0,
             war_over: false,
+            persistent_mode: false,
+            pending_settle_mask: 0,
             config_flags: CFG_MOUNTAINS,
             war_grace_ticks: 150, // 10s at 15 Hz
             max_units_per_side: 1200,
@@ -260,6 +275,8 @@ impl World {
             side_prev_cells: [0; MAX_SIDES],
             last_capitulation_tick: 0,
             last_treaty_tick: 0,
+            side_start_tick: [0; MAX_SIDES],
+            side_last_treaty_tick: [0; MAX_SIDES],
             countries: Vec::with_capacity(64),
             country_slot: vec![u16::MAX; 1024],
             cities: Vec::with_capacity(2048),
@@ -284,6 +301,7 @@ impl World {
             pocket_wipe_acc_lng: 0.0,
             pocket_wipe_acc_n: 0,
             continuity_buf: Vec::new(),
+            settle_buf: Vec::new(),
             recent_flipped: Vec::with_capacity(512),
             smooth_candidates: Vec::with_capacity(2048),
             smooth_unit_cells: Vec::with_capacity(4096),
@@ -328,6 +346,7 @@ impl World {
             self.countries.push(Country {
                 id,
                 side,
+                last_side: side,
                 active: side >= 0,
                 role,
                 strategy,
@@ -354,6 +373,9 @@ impl World {
         } else {
             let c = &mut self.countries[slot as usize];
             c.side = side;
+            if side >= 0 {
+                c.last_side = side;
+            }
             c.active = side >= 0;
             c.role = role;
             c.strategy = strategy;
@@ -393,9 +415,49 @@ impl World {
     pub fn set_hostile(&mut self, a: usize, b: usize, hostile: bool) {
         if a < MAX_SIDES && b < MAX_SIDES && a != b {
             let v = if hostile { 1 } else { 0 };
+            if hostile {
+                let a_was_idle = !self.side_has_any_hostile(a);
+                let b_was_idle = !self.side_has_any_hostile(b);
+                self.side_count = self.side_count.max(a.max(b) + 1);
+                self.pending_settle_mask &= !((1u8 << a) | (1u8 << b));
+                self.war_over = false;
+                if a_was_idle {
+                    self.side_start_tick[a] = self.tick;
+                    self.side_last_treaty_tick[a] = self.tick;
+                }
+                if b_was_idle {
+                    self.side_start_tick[b] = self.tick;
+                    self.side_last_treaty_tick[b] = self.tick;
+                }
+                if self.soldiers_per_unit[a] <= 1.0 {
+                    self.soldiers_per_unit[a] = self.nominal_personnel;
+                }
+                if self.soldiers_per_unit[b] <= 1.0 {
+                    self.soldiers_per_unit[b] = self.nominal_personnel;
+                }
+            }
             self.hostility[a * MAX_SIDES + b] = v;
             self.hostility[b * MAX_SIDES + a] = v;
         }
+    }
+
+    #[inline]
+    fn side_has_any_hostile(&self, s: usize) -> bool {
+        if s >= MAX_SIDES {
+            return false;
+        }
+        let row = s * MAX_SIDES;
+        for other in 0..MAX_SIDES {
+            if other != s && self.hostility[row + other] != 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[inline]
+    fn has_any_hostility(&self) -> bool {
+        self.hostility.iter().any(|&v| v != 0)
     }
 
     #[inline]
@@ -763,10 +825,19 @@ impl World {
             if slot != u16::MAX && self.countries[slot as usize].side >= 0 {
                 return 0; // already fighting
             }
-            if slot != u16::MAX && !self.countries[slot as usize].active {
-                return 0; // capitulated earlier this war
+            if slot != u16::MAX
+                && !self.countries[slot as usize].active
+                && self.countries[slot as usize].last_side >= 0
+            {
+                return 0; // capitulated earlier in an unsettled war
             }
         }
+        if self.persistent_mode && self.side_unit_counts[side] == 0 && self.grid.side_cells[side] == 0
+        {
+            self.side_start_tick[side] = self.tick;
+            self.side_last_treaty_tick[side] = self.tick;
+        }
+        self.pending_settle_mask &= !(1u8 << side);
         self.set_country(id, side as i8, 0, 0, 0, 0.0, 0.0, pop.max(0.0), 0);
         self.grid.rebuild_derived();
         let slot = self.country_slot[uid] as usize;
@@ -774,6 +845,7 @@ impl World {
         if cells == 0 {
             self.countries[slot].active = false;
             self.countries[slot].side = -1;
+            self.countries[slot].last_side = -1;
             self.grid.country_side[uid] = -1;
             self.grid.rebuild_derived();
             return 0;
@@ -809,13 +881,26 @@ impl World {
                 industry += (city.pop as f64).max(50_000.0);
             }
         }
+        own_cities.sort_by(|&a, &b| {
+            let ca = &self.cities[a as usize];
+            let cb = &self.cities[b as usize];
+            cb.is_capital
+                .cmp(&ca.is_capital)
+                .then_with(|| cb.pop.cmp(&ca.pop))
+        });
         {
             let c = &mut self.countries[slot];
             c.spawn_cells = spawn_cells;
             c.own_city_indices = own_cities;
             c.initial_industry = industry;
+            c.industry = 100.0;
+            c.fuel = 100.0;
+            c.war_support = 75.0;
+            c.casualties = 0;
+            c.last_casualties = 0;
             c.capital_lost = false;
             c.capital_fall_tick = 0;
+            c.doctrine = DOCTRINE_UNASSIGNED;
             Self::seed_doctrine_and_economy(c);
         }
 
@@ -824,12 +909,14 @@ impl World {
         self.side_soldiers[side] += manpower;
         self.initial_side_soldiers[side] += manpower;
 
-        // First wave: half the volunteers take the field immediately.
+        // First wave: staged readiness (35% deploys immediately around capital & major cities;
+        // remaining 65% mobilizes via dynamic city recruitment waves).
         let spu = self.soldiers_per_unit[side].max(self.nominal_personnel);
+        self.soldiers_per_unit[side] = spu;
         let room = self
             .max_units_per_side
             .saturating_sub(self.side_unit_counts[side]);
-        let wave = (((manpower * 0.5) / spu as f64) as u32)
+        let wave = (((manpower * 0.35) / spu as f64) as u32)
             .clamp(3, 48)
             .min(room);
         let mut positions: Vec<usize> = Vec::new();
@@ -1115,6 +1202,15 @@ impl World {
 
     fn step_one(&mut self) {
         self.tick += 1;
+        if self.persistent_mode
+            && !self.has_any_hostility()
+            && self.units.is_empty()
+            && self.bombs.is_empty()
+            && self.explosions.is_empty()
+        {
+            // Peacetime fast path: keep the clock ticking with virtually zero CPU cost.
+            return;
+        }
         let mountains = (self.config_flags & CFG_MOUNTAINS) != 0;
         let in_grace = self.tick < self.war_grace_ticks;
 
@@ -2119,9 +2215,12 @@ impl World {
 
         // 5. Autonomous peace overtures from war-weary sides
         let peace_disabled = (self.config_flags & CFG_PEACE_DISABLED) != 0;
-        if peace_disabled
-            || self.tick < self.war_grace_ticks.max(300)
-            || self.tick.saturating_sub(self.last_treaty_tick) < 900
+        let min_grace = self.war_grace_ticks.max(300);
+        if peace_disabled {
+            return;
+        }
+        if !self.persistent_mode
+            && (self.tick < min_grace || self.tick.saturating_sub(self.last_treaty_tick) < 900)
         {
             return;
         }
@@ -2147,6 +2246,16 @@ impl World {
         for (s, &w) in ws_w.iter().enumerate().take(side_limit) {
             if w <= 0.0 {
                 continue;
+            }
+            if self.persistent_mode {
+                if (self.pending_settle_mask & (1u8 << s)) != 0 {
+                    continue;
+                }
+                if self.tick.saturating_sub(self.side_start_tick[s]) < min_grace
+                    || self.tick.saturating_sub(self.side_last_treaty_tick[s]) < 900
+                {
+                    continue;
+                }
             }
             let ws = side_ws(s);
             if ws < proposer_ws {
@@ -2179,6 +2288,12 @@ impl World {
             proposer_ws.round() as i32,
         ]);
         self.last_treaty_tick = self.tick;
+        self.side_last_treaty_tick[p] = self.tick;
+        for s in 0..side_limit {
+            if self.are_hostile(p, s) {
+                self.side_last_treaty_tick[s] = self.tick;
+            }
+        }
     }
 
     /// Lend-lease aid from a neutral patron: reserve manpower for the side, plus equipment
@@ -2715,7 +2830,7 @@ impl World {
     }
 
     fn check_capitulations_and_victory(&mut self) {
-        if self.tick < self.war_grace_ticks {
+        if !self.persistent_mode && self.tick < self.war_grace_ticks {
             return;
         }
         // Check individual country capitulation
@@ -2725,6 +2840,12 @@ impl World {
                 continue;
             }
             let side = c.side as usize;
+            if self.persistent_mode
+                && ((self.pending_settle_mask & (1u8 << side)) != 0
+                    || self.tick.saturating_sub(self.side_start_tick[side]) < self.war_grace_ticks)
+            {
+                continue;
+            }
             let controlled = self.grid.country_controlled[c.id as usize];
             let initial = c.initial_cells.max(1);
             let pct = (controlled as f32) / (initial as f32);
@@ -2942,6 +3063,94 @@ impl World {
                 }
             }
         }
+        if self.persistent_mode {
+            // Check each connected hostility component independently so one war ending
+            // never halts or interrupts concurrent wars elsewhere on the globe.
+            let mut visited = 0u8;
+            for start in 0..side_limit {
+                if (visited & (1u8 << start)) != 0 || !self.side_has_any_hostile(start) {
+                    continue;
+                }
+                let mut comp_mask = 0u8;
+                let mut stack = [0usize; MAX_SIDES];
+                let mut sp = 0usize;
+                stack[sp] = start;
+                sp += 1;
+                visited |= 1u8 << start;
+                while sp > 0 {
+                    sp -= 1;
+                    let cur = stack[sp];
+                    comp_mask |= 1u8 << cur;
+                    for nxt in 0..side_limit {
+                        if (visited & (1u8 << nxt)) == 0 && self.are_hostile(cur, nxt) {
+                            visited |= 1u8 << nxt;
+                            stack[sp] = nxt;
+                            sp += 1;
+                        }
+                    }
+                }
+                if (comp_mask & self.pending_settle_mask) == comp_mask {
+                    continue;
+                }
+                // Wait briefly after war declaration so all sides finish spawning before victory checks.
+                let mut in_startup_grace = false;
+                let mut active_count = 0u32;
+                let mut winner: i32 = -1;
+                let mut comp_units = 0u32;
+                let mut comp_recruitable = 0.0f64;
+                let mut comp_hostile_alive = false;
+                for s in 0..side_limit {
+                    if (comp_mask & (1u8 << s)) == 0 {
+                        continue;
+                    }
+                    if self.tick.saturating_sub(self.side_start_tick[s])
+                        < self.war_grace_ticks.min(30)
+                    {
+                        in_startup_grace = true;
+                        break;
+                    }
+                    if active_sides[s] {
+                        active_count += 1;
+                        winner = s as i32;
+                        comp_units += self.side_unit_counts[s];
+                        comp_recruitable += self.side_recruitable[s];
+                        for (other, &other_active) in
+                            active_sides.iter().enumerate().take(side_limit).skip(s + 1)
+                        {
+                            if (comp_mask & (1u8 << other)) != 0
+                                && other_active
+                                && self.are_hostile(s, other)
+                            {
+                                comp_hostile_alive = true;
+                            }
+                        }
+                    }
+                }
+                if in_startup_grace {
+                    continue;
+                }
+                if !comp_hostile_alive {
+                    self.pending_settle_mask |= comp_mask;
+                    let treaty_type = if active_count >= 1 { 1 } else { 2 };
+                    self.events.extend_from_slice(&[
+                        EVENT_SIDE_WAR_END,
+                        treaty_type,
+                        winner,
+                        comp_mask as i32,
+                    ]);
+                } else if comp_units == 0 && comp_recruitable < self.nominal_personnel as f64 {
+                    self.pending_settle_mask |= comp_mask;
+                    self.events.extend_from_slice(&[
+                        EVENT_SIDE_WAR_END,
+                        2,
+                        -1,
+                        comp_mask as i32,
+                    ]);
+                }
+            }
+            return;
+        }
+
         if !hostile_pair_alive {
             self.war_over = true;
             self.events
@@ -2950,6 +3159,145 @@ impl World {
             self.war_over = true;
             self.events.extend_from_slice(&[EVENT_WAR_OVER, 2, -1, 0]);
         }
+    }
+
+    /// Settle a finished war's sides in-place without touching any other active war.
+    /// `owner_pairs` contains flattened `[cell_idx, new_owner_id, ...]` produced by the
+    /// peace conference. Returns the number of disbanded units.
+    pub fn settle_sides(&mut self, side_mask: u8, owner_pairs: &[u32]) -> u32 {
+        if side_mask == 0 {
+            return 0;
+        }
+        let max_cid = self.grid.country_side.len();
+        let mut cleared_country = vec![false; max_cid];
+        for c in &self.countries {
+            let matches_active = c.side >= 0 && (side_mask & (1u8 << (c.side as usize))) != 0;
+            let matches_last =
+                c.last_side >= 0 && (side_mask & (1u8 << (c.last_side as usize))) != 0;
+            if (matches_active || matches_last) && (c.id as usize) < cleared_country.len() {
+                cleared_country[c.id as usize] = true;
+            }
+        }
+
+        // Apply final peace-conference sovereign/owner borders for settled cells.
+        let grid_len = self.grid.len();
+        let mut k = 0usize;
+        while k + 1 < owner_pairs.len() {
+            let idx = owner_pairs[k] as usize;
+            let new_owner = owner_pairs[k + 1] as u16;
+            k += 2;
+            if idx < grid_len && self.grid.is_land(idx) {
+                self.grid.sovereign[idx] = new_owner;
+                self.grid.set_owner(idx, new_owner);
+            }
+        }
+
+        // Clear any leftover occupation on settled countries' cells (leaving other wars untouched).
+        let w = self.grid.width;
+        for y in self.grid.war_y0..self.grid.war_y1 {
+            let row = y * w;
+            for x in self.grid.war_x0..self.grid.war_x1 {
+                let idx = row + x;
+                if (self.grid.flags[idx] & FLAG_WARZONE) == 0 {
+                    continue;
+                }
+                let sov = self.grid.sovereign[idx] as usize;
+                let own = self.grid.owner[idx] as usize;
+                let sov_cleared = sov < cleared_country.len() && cleared_country[sov];
+                let own_cleared = own < cleared_country.len() && cleared_country[own];
+                if !sov_cleared && !own_cleared {
+                    continue;
+                }
+                let sov_other_war = sov < self.grid.country_side.len()
+                    && self.grid.country_side[sov] >= 0
+                    && (side_mask & (1u8 << (self.grid.country_side[sov] as usize))) == 0;
+                if !sov_other_war && sov > 0 && own != sov {
+                    self.grid.set_owner(idx, sov as u16);
+                }
+            }
+        }
+
+        // Reset settled country slots so they return to peace and can fight again after truces.
+        for c in &mut self.countries {
+            let uid = c.id as usize;
+            if uid < cleared_country.len() && cleared_country[uid] {
+                c.side = -1;
+                c.last_side = -1;
+                c.active = false;
+                c.unit_count = 0;
+                c.city_count = 0;
+                c.casualties = 0;
+                c.last_casualties = 0;
+                c.capital_lost = false;
+                c.capital_fall_tick = 0;
+                c.war_support = 75.0;
+                c.fuel = 100.0;
+                c.industry = 100.0;
+                c.own_city_indices.clear();
+                c.spawn_cells.clear();
+                self.grid.country_side[uid] = -1;
+            }
+        }
+
+        // Keep city sovereignty synchronized with settled borders for future wars.
+        for city in &mut self.cities {
+            let cell = city.cell as usize;
+            if cell < grid_len {
+                let sov = self.grid.sovereign[cell];
+                if sov > 0 {
+                    city.sovereign_id = sov;
+                }
+            }
+        }
+
+        // Disband units & active bombs belonging solely to the settled sides.
+        let mut disbanded = 0u32;
+        for u in 0..self.units.len() {
+            let s = self.units.side[u] as usize;
+            if s < MAX_SIDES && (side_mask & (1u8 << s)) != 0 {
+                self.units.flags[u] |= UNIT_FLAG_DEAD;
+                disbanded += 1;
+            }
+        }
+        if disbanded > 0 {
+            self.units.purge_dead();
+        }
+        self.bombs.retain(|b| {
+            let s = b.side as usize;
+            s >= MAX_SIDES || (side_mask & (1u8 << s)) == 0
+        });
+
+        // Recycle side slots cleanly.
+        for s in 0..MAX_SIDES {
+            if (side_mask & (1u8 << s)) == 0 {
+                continue;
+            }
+            for other in 0..MAX_SIDES {
+                self.hostility[s * MAX_SIDES + other] = 0;
+                self.hostility[other * MAX_SIDES + s] = 0;
+            }
+            self.side_soldiers[s] = 0.0;
+            self.initial_side_soldiers[s] = 0.0;
+            self.side_recruitable[s] = 0.0;
+            self.side_casualties[s] = 0.0;
+            self.side_unit_counts[s] = 0;
+            self.side_city_counts[s] = 0;
+            self.side_war_phase[s] = 0;
+            self.side_prev_cells[s] = 0;
+            self.side_start_tick[s] = 0;
+            self.side_last_treaty_tick[s] = 0;
+            self.soldiers_per_unit[s] = self.nominal_personnel;
+        }
+        self.pending_settle_mask &= !side_mask;
+        self.war_over = false;
+
+        self.grid.rebuild_derived();
+        self.units.rebuild_spatial(&self.grid);
+        self.refresh_cities_and_coarse_units();
+        self.rebuild_all_flow_fields();
+        self.pack_coarse_overlay();
+        self.grid.full_dirty = true;
+        disbanded
     }
 
     pub fn apply_treaty(&mut self, treaty_type: i32, winner_side: i32) {
@@ -3490,5 +3838,122 @@ mod tests {
         assert!(w.grid.is_warzone(42 * 200 + 121));
         assert_eq!(w.grid.country_controlled[2], 0);
         assert_eq!(w.grid.country_sovereign_cells[2], 1215);
+    }
+
+    #[test]
+    fn persistent_mode_idle_fast_path_ticks_cleanly() {
+        let mut w = World::new(64, 32, 1.0, 99);
+        w.persistent_mode = true;
+        w.finalize_init();
+        let evs = w.step_ticks(30);
+        assert_eq!(w.tick, 30);
+        assert!(!w.war_over);
+        assert_eq!(evs, 0);
+    }
+
+    #[test]
+    fn persistent_mode_runs_concurrent_wars_and_settles_independently() {
+        let mut w = World::new(200, 100, 0.25, 1337);
+        w.persistent_mode = true;
+        w.war_grace_ticks = 5;
+        w.nominal_personnel = 500.0;
+        // Paint four countries: War A (1 vs 2) on left, War B (3 vs 4) on right.
+        for y in 20..50 {
+            for x in 10..30 {
+                let idx = y * 200 + x;
+                w.grid.flags[idx] = FLAG_LAND;
+                w.grid.owner[idx] = 1;
+                w.grid.sovereign[idx] = 1;
+            }
+            for x in 30..50 {
+                let idx = y * 200 + x;
+                w.grid.flags[idx] = FLAG_LAND;
+                w.grid.owner[idx] = 2;
+                w.grid.sovereign[idx] = 2;
+            }
+            for x in 110..130 {
+                let idx = y * 200 + x;
+                w.grid.flags[idx] = FLAG_LAND;
+                w.grid.owner[idx] = 3;
+                w.grid.sovereign[idx] = 3;
+            }
+            for x in 130..150 {
+                let idx = y * 200 + x;
+                w.grid.flags[idx] = FLAG_LAND;
+                w.grid.owner[idx] = 4;
+                w.grid.sovereign[idx] = 4;
+            }
+        }
+        w.add_city(35 * 200 + 20, 1, 500_000, true);
+        w.add_city(35 * 200 + 40, 2, 300_000, true);
+        w.add_city(35 * 200 + 120, 3, 500_000, true);
+        w.add_city(35 * 200 + 140, 4, 500_000, true);
+        w.finalize_init();
+
+        w.set_hostile(0, 1, true);
+        assert!(w.join_war(1, 0, 1_000_000.0, 20_000.0) > 0);
+        assert!(w.join_war(2, 1, 600_000.0, 10_000.0) > 0);
+
+        w.set_hostile(2, 3, true);
+        assert!(w.join_war(3, 2, 1_000_000.0, 20_000.0) > 0);
+        assert!(w.join_war(4, 3, 1_000_000.0, 20_000.0) > 0);
+
+        // Overrun country 2 in War A while War B remains balanced.
+        for y in 20..50 {
+            for x in 30..50 {
+                w.grid.set_owner(y * 200 + x, 1);
+            }
+        }
+        let mut war_a_ended = false;
+        for _ in 0..4 {
+            w.step_ticks(15);
+            for ev in w.events.as_chunks::<4>().0 {
+                if ev[0] == EVENT_SIDE_WAR_END {
+                    assert_eq!(ev[1], 1, "full capitulation");
+                    assert_eq!(ev[2], 0, "side 0 won War A");
+                    assert_eq!(ev[3], 0b0011, "only sides 0 and 1 ended");
+                    war_a_ended = true;
+                }
+            }
+        }
+        assert!(war_a_ended, "War A should emit EVENT_SIDE_WAR_END");
+        assert!(!w.war_over, "persistent world stays alive");
+        assert!(w.are_hostile(2, 3), "War B stays hostile");
+
+        // Settle War A: country 1 annexes country 2's western half (x 30..40).
+        let mut pairs = Vec::new();
+        for y in 20..50 {
+            for x in 30..40 {
+                pairs.push((y * 200 + x) as u32);
+                pairs.push(1);
+            }
+        }
+        let war_b_units_before = w.side_unit_counts[2] + w.side_unit_counts[3];
+        let disbanded = w.settle_sides(0b0011, &pairs);
+        assert!(disbanded > 0, "War A units disbanded");
+        assert!(!w.are_hostile(0, 1), "War A hostility cleared");
+        assert!(w.are_hostile(2, 3), "War B hostility untouched");
+        assert_eq!(
+            w.grid.sovereign[35 * 200 + 35],
+            1,
+            "annexed strip kept by country 1"
+        );
+        assert_eq!(
+            w.grid.owner[35 * 200 + 45],
+            2,
+            "unannexed strip restored to country 2"
+        );
+        assert!(!w.grid.is_warzone(35 * 200 + 20), "War A cleared warzone");
+        assert!(w.grid.is_warzone(35 * 200 + 120), "War B still warzone");
+        w.step_ticks(2);
+        assert!(
+            w.side_unit_counts[2] + w.side_unit_counts[3] >= war_b_units_before.saturating_sub(4),
+            "War B units kept fighting uninterrupted"
+        );
+
+        // Recycle slots 0 & 1: previously capitulated country 2 can fight again in a later war.
+        w.set_hostile(0, 1, true);
+        assert!(w.join_war(2, 1, 300_000.0, 10_000.0) > 0);
+        assert!(w.join_war(1, 0, 1_300_000.0, 20_000.0) > 0);
     }
 }

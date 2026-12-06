@@ -22,7 +22,10 @@ export function createSimulationControls(runtime) {
 
 				const simulating =
 					runtime.gameState === "SIMULATING" ||
-					(runtime.godModeActive && runtime.preGodModeState === "SIMULATING");
+					runtime.gameState === "LIVE_PEACE" ||
+					(runtime.godModeActive &&
+						(runtime.preGodModeState === "SIMULATING" ||
+							runtime.preGodModeState === "LIVE_PEACE"));
 				if (simulating && ["+", "=", "-"].includes(e.key)) {
 					e.preventDefault();
 					e.stopPropagation(); // Speed shortcuts must not also zoom the map camera.
@@ -111,6 +114,12 @@ export function createSimulationControls(runtime) {
 						requestAnimationFrame(runtime.updateLoop);
 					} else if (runtime.countryInspector.style.display === "block") {
 						runtime.closeInspectorBtn.click();
+					} else if (
+						(runtime.gameState === "LIVE_PEACE" ||
+							runtime.gameState === "SIMULATING") &&
+						typeof runtime.closeSparkWarDrawer === "function"
+					) {
+						runtime.closeSparkWarDrawer();
 					}
 				}
 			},
@@ -128,8 +137,10 @@ export function createSimulationControls(runtime) {
 			// sandbox editing of an active or completed conflict.
 			const shouldPaint =
 				runtime.gameState === "SIMULATING" ||
+				runtime.gameState === "LIVE_PEACE" ||
 				(runtime.godModeActive &&
 					(runtime.preGodModeState === "SIMULATING" ||
+						runtime.preGodModeState === "LIVE_PEACE" ||
 						runtime.preGodModeState === "WAR_OVER"));
 			if (!document.hidden && shouldPaint)
 				runtime.animationFrameId = requestAnimationFrame(runtime.updateLoop);

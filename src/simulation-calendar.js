@@ -83,12 +83,15 @@ export function createSimulationCalendar(runtime) {
 		if (runtime.gameDateDisplay) {
 			runtime.gameDateDisplay.textContent = formatGameDate();
 		}
+		runtime.onGameDayAdvanced?.(runtime.gameTimeDate);
 	}
 
 	function tickGameTime(elapsedMs) {
+		const isTickingState =
+			runtime.gameState === "SIMULATING" || runtime.gameState === "LIVE_PEACE";
 		if (
 			!runtime.gameTimeEnabled ||
-			runtime.gameState !== "SIMULATING" ||
+			!isTickingState ||
 			runtime.isPaused ||
 			!runtime.gameTimeDate
 		)
@@ -96,10 +99,14 @@ export function createSimulationCalendar(runtime) {
 
 		// Scale in-game time progression with the current simulation speed
 		runtime.gameTimeAccumulatorMs += elapsedMs * runtime.simSpeed;
-		const step = runtime.gameTimeDayDurationMs;
+		const step =
+			runtime.gameState === "LIVE_PEACE"
+				? runtime.peaceTimeDayDurationMs ||
+					Math.min(runtime.gameTimeDayDurationMs || 1000, 900)
+				: runtime.gameTimeDayDurationMs;
 		while (
 			runtime.gameTimeAccumulatorMs >= step &&
-			runtime.gameState === "SIMULATING"
+			(runtime.gameState === "SIMULATING" || runtime.gameState === "LIVE_PEACE")
 		) {
 			advanceGameDateOneDay();
 			runtime.gameTimeAccumulatorMs -= step;
