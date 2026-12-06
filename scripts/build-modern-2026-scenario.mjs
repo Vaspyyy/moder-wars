@@ -270,9 +270,53 @@ export function buildModern2026Scenario() {
 	const cities = base.cities
 		.map((city) => ({ ...city, ownerId: ownerAt(city.lat, city.lng) }))
 		.filter((city) => city.ownerId);
+	const canonicalCapitalIdByCountry = new Map([
+		[idByCode.get("AZ"), 1021], // Baku (not Stepanakert 1250)
+		[idByCode.get("BO"), 1026], // La Paz (not Sucre 1009)
+		[idByCode.get("CI"), 966], // Yamoussoukro (not Abidjan 1164)
+		[idByCode.get("CO"), 1237], // Bogota (not Puerto Ayacucho 209)
+		[idByCode.get("GE"), 949], // Tbilisi (not Sukhumi 112, Tskhinvali 1251)
+		[idByCode.get("IT"), 1233], // Rome (not Vatican City 8)
+		[idByCode.get("ML"), 942], // Bamako (not Timbuktu 932)
+		[idByCode.get("SO"), 840], // Mogadishu (not Hargeysa 1051)
+		[idByCode.get("SY"), 1088], // Damascus (not Aleppo 1087, Al Hasakah 1253)
+		[idByCode.get("TH"), 1195], // Bangkok (not Vientiane 963)
+		[idByCode.get("UA"), 1189], // Kyiv (not Donetsk 221, Luhansk 1252)
+		[idByCode.get("ZA"), 816], // Pretoria (not Bloemfontein 815, Cape Town 1229)
+	]);
+	for (const city of cities) {
+		const canonicalCapitalId = canonicalCapitalIdByCountry.get(city.ownerId);
+		if (canonicalCapitalId !== undefined)
+			city.isCapital = city.id === canonicalCapitalId;
+		if (city.ownerId === ukraineId) {
+			if (/^(Kiev|Kyiv)$/i.test(city.name)) city.name = "Kyiv";
+			else if (/^Lvov$/i.test(city.name)) city.name = "Lviv";
+			else if (/^Odessa$/i.test(city.name)) city.name = "Odesa";
+		}
+	}
+	const capitalCounts = new Map();
 	for (const city of cities)
-		if (city.ownerId === 167 && /^(Kiev|Kyiv)$/i.test(city.name))
-			city.name = "Kyiv";
+		if (city.isCapital)
+			capitalCounts.set(
+				city.ownerId,
+				(capitalCounts.get(city.ownerId) || 0) + 1,
+			);
+	for (const [countryId, count] of capitalCounts)
+		assert.equal(
+			count,
+			1,
+			`Country ${countryId} must have at most one primary capital`,
+		);
+	for (const [countryId, canonicalId] of canonicalCapitalIdByCountry)
+		assert.ok(
+			cities.some(
+				(city) =>
+					city.ownerId === countryId &&
+					city.id === canonicalId &&
+					city.isCapital === true,
+			),
+			`Missing canonical capital ${canonicalId} for country ${countryId}`,
+		);
 	const scenario = {
 		name: "Modern World 2026 (political)",
 		metadata,

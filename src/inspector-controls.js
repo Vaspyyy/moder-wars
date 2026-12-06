@@ -364,7 +364,7 @@ export function createInspectorControls(runtime) {
 						}
 					});
 
-					runtime.statusText.innerText = `SECRET BUFF: ${meta.name} hidden buff set to ${runtime.BUFF_METADATA[nextHidden]?.label || nextHidden}`;
+					runtime.statusText.innerText = `HIDDEN MODIFIER: ${meta.name} hidden modifier set to ${runtime.BUFF_METADATA[nextHidden]?.label || nextHidden}`;
 					runtime.influenceLayer.render();
 					return;
 				}
@@ -519,7 +519,7 @@ export function createInspectorControls(runtime) {
 				runtime.cityInspector.style.display = "none";
 				runtime.influenceLayer.render();
 				runtime.statusText.innerText =
-					"CITIDEL WIPE COMPLETE: All urban centers removed.";
+					"CITY WIPE COMPLETE: All urban centers removed.";
 				runtime.playClickSound();
 			});
 		}

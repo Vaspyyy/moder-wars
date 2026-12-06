@@ -83,13 +83,15 @@ export function createMenuControls(runtime) {
 			// Cycle between POLITICAL <-> FLAG; alliance overlay is controlled separately by its own toggle
 			if (runtime.viewMode === "POLITICAL") {
 				runtime.viewMode = "FLAG";
-				runtime.viewModeBtn.innerText = "FLAG VIEW";
+				runtime.viewModeBtn.innerText = "FLAG MAP";
 				runtime.viewModeBtn.dataset.mode = "flag";
+				runtime.viewModeBtn.setAttribute("aria-pressed", "true");
 				runtime.viewModeBtn.style.background = "";
 			} else {
 				runtime.viewMode = "POLITICAL";
-				runtime.viewModeBtn.innerText = "POLITICAL";
+				runtime.viewModeBtn.innerText = "FLAG MAP";
 				runtime.viewModeBtn.dataset.mode = "political";
+				runtime.viewModeBtn.setAttribute("aria-pressed", "false");
 				runtime.viewModeBtn.style.background = "";
 			}
 
@@ -340,48 +342,81 @@ export function createMenuControls(runtime) {
 	}
 
 	function bindSetupDisableMountainsCheckboxChange() {
-		runtime.setupDisableMountainsCheckbox.addEventListener(
-			"change",
-			async (e) => {
-				const disabled = e.target.checked;
-				runtime.mountainsEnabled = !disabled;
-				runtime.mainDisableMountainsCheckbox.checked = disabled;
-				// Persist immediately
-				runtime.setCookie("mw_disable_mountains", disabled ? "true" : "false");
+		const setupCb =
+			runtime.setupShowMountainsCheckbox ||
+			runtime.setupDisableMountainsCheckbox ||
+			/** @type {HTMLInputElement | null} */ (
+				document.getElementById("setup-show-mountains-checkbox")
+			);
+		if (!setupCb) return;
+		setupCb.addEventListener("change", async (e) => {
+			const checked = /** @type {HTMLInputElement} */ (e.target).checked;
+			const isPositive = setupCb.id === "setup-show-mountains-checkbox";
+			const enabled = isPositive ? checked : !checked;
+			runtime.mountainsEnabled = enabled;
+			const mainCb =
+				runtime.showMountainsCheckbox ||
+				runtime.mainDisableMountainsCheckbox ||
+				/** @type {HTMLInputElement | null} */ (
+					document.getElementById("show-mountains-checkbox")
+				);
+			if (mainCb) {
+				mainCb.checked =
+					mainCb.id === "show-mountains-checkbox" ? enabled : !enabled;
+			}
+			// Persist immediately (positive canonical cookie + legacy invert)
+			runtime.setCookie("mw_show_mountains", enabled ? "true" : "false");
+			runtime.setCookie("mw_disable_mountains", enabled ? "false" : "true");
 
-				if (
-					runtime.mountainsEnabled &&
-					runtime.terrainMask.every((v) => v === 0)
-				) {
-					const currentMapRes = /** @type {HTMLSelectElement} */ (
-						document.getElementById("map-res-select")
-					).value;
-					await runtime.loadTerrain(currentMapRes);
-				}
-				runtime.influenceLayer.render();
-			},
-		);
+			if (
+				runtime.mountainsEnabled &&
+				runtime.terrainMask.every((v) => v === 0)
+			) {
+				const currentMapRes = /** @type {HTMLSelectElement} */ (
+					document.getElementById("map-res-select")
+				).value;
+				await runtime.loadTerrain(currentMapRes);
+			}
+			runtime.influenceLayer.render();
+		});
 	}
 
 	function bindMainDisableMountainsCheckboxChange() {
-		runtime.mainDisableMountainsCheckbox.addEventListener("change", (e) => {
-			runtime.setupDisableMountainsCheckbox.checked = e.target.checked;
-			runtime.mountainsEnabled = !e.target.checked;
-			// Persist immediately
-			runtime.setCookie(
-				"mw_disable_mountains",
-				e.target.checked ? "true" : "false",
+		const mainCb =
+			runtime.showMountainsCheckbox ||
+			runtime.mainDisableMountainsCheckbox ||
+			/** @type {HTMLInputElement | null} */ (
+				document.getElementById("show-mountains-checkbox")
 			);
+		if (!mainCb) return;
+		mainCb.addEventListener("change", (e) => {
+			const checked = /** @type {HTMLInputElement} */ (e.target).checked;
+			const isPositive = mainCb.id === "show-mountains-checkbox";
+			const enabled = isPositive ? checked : !checked;
+			const setupCb =
+				runtime.setupShowMountainsCheckbox ||
+				runtime.setupDisableMountainsCheckbox ||
+				/** @type {HTMLInputElement | null} */ (
+					document.getElementById("setup-show-mountains-checkbox")
+				);
+			if (setupCb) {
+				setupCb.checked =
+					setupCb.id === "setup-show-mountains-checkbox" ? enabled : !enabled;
+			}
+			runtime.mountainsEnabled = enabled;
+			// Persist immediately (positive canonical cookie + legacy invert)
+			runtime.setCookie("mw_show_mountains", enabled ? "true" : "false");
+			runtime.setCookie("mw_disable_mountains", enabled ? "false" : "true");
 			runtime.influenceLayer.render();
 		});
 	}
 
 	function bindRestartScenarioBtnClick() {
-		runtime.restartScenarioBtn.addEventListener("click", runtime.resetGame);
+		runtime.restartScenarioBtn?.addEventListener("click", runtime.resetGame);
 	}
 
 	function bindResetBtnClick() {
-		runtime.resetBtn.addEventListener("click", runtime.resetGame);
+		runtime.resetBtn?.addEventListener("click", runtime.resetGame);
 	}
 
 	function bindForcePeaceBtnClick() {
@@ -476,11 +511,11 @@ export function createMenuControls(runtime) {
 			runtime.settingsController.apply({
 				"map-res-select": "110m",
 				"grid-res-select": "0.15",
-				"disable-country-gradient-checkbox": true,
-				"disable-mountains-checkbox": true,
+				"show-country-gradient-checkbox": false,
+				"show-mountains-checkbox": false,
 			});
-			runtime.presetLowBtn.style.boxShadow = "0 0 15px rgba(192, 57, 43, 0.5)";
-			runtime.presetDefaultBtn.style.boxShadow = "none";
+			runtime.presetLowBtn.classList.add("is-active");
+			runtime.presetDefaultBtn.classList.remove("is-active");
 		});
 	}
 
@@ -489,12 +524,11 @@ export function createMenuControls(runtime) {
 			runtime.settingsController.apply({
 				"map-res-select": "50m",
 				"grid-res-select": "0.1",
-				"disable-country-gradient-checkbox": false,
-				"disable-mountains-checkbox": false,
+				"show-country-gradient-checkbox": true,
+				"show-mountains-checkbox": true,
 			});
-			runtime.presetDefaultBtn.style.boxShadow =
-				"0 0 15px rgba(46, 134, 222, 0.5)";
-			runtime.presetLowBtn.style.boxShadow = "none";
+			runtime.presetDefaultBtn.classList.add("is-active");
+			runtime.presetLowBtn.classList.remove("is-active");
 		});
 	}
 
@@ -512,16 +546,24 @@ export function createMenuControls(runtime) {
 				runtime.mainMenu.style.display = "flex";
 			} else {
 				runtime.mapUi.style.display = "flex";
-				if (runtime.currentScenarioContext && runtime.gameMode === "EDITOR") {
-					runtime.statusText.innerText = `REMIXING: ${runtime.currentScenarioContext.name}`;
+				if (runtime.gameState === "SIMULATING") {
+					runtime.statusText.innerText =
+						typeof runtime.getActiveConflictStatusTitle === "function"
+							? runtime.getActiveConflictStatusTitle()
+							: runtime.currentScenarioContext?.name || "";
+				} else if (
+					runtime.currentScenarioContext &&
+					runtime.gameMode === "EDITOR"
+				) {
+					runtime.statusText.innerText = `EDITOR: ${runtime.currentScenarioContext.name}`;
 				} else if (
 					runtime.currentScenarioContext &&
 					runtime.gameMode === "CONQUEST"
 				) {
-					runtime.statusText.innerText = `PLAYING: ${runtime.currentScenarioContext.name}`;
+					runtime.statusText.innerText = runtime.currentScenarioContext.name;
 				}
 			}
-			runtime.launchBtn.innerText = "Save settings"; // Change for subsequent opens
+			runtime.launchBtn.innerText = "Save Settings"; // Change for subsequent opens
 		});
 	}
 
@@ -786,11 +828,21 @@ export function createMenuControls(runtime) {
 				if (sizeChanged) runtime.applyWorldBounds(newW, newH);
 
 				// Sync missiles toggle with simulation-level bombsDisabled and checkboxes
-				if (runtime.disableBombsCheckbox) {
-					runtime.disableBombsCheckbox.checked = !runtime.missilesEnabled;
+				const bombsCheckbox =
+					runtime.enableBombsCheckbox || runtime.disableBombsCheckbox;
+				if (bombsCheckbox) {
+					bombsCheckbox.checked =
+						bombsCheckbox.id === "enable-bombs-checkbox"
+							? newMissilesEnabled
+							: !newMissilesEnabled;
 				}
+				const bombsDisabledByCheckbox = bombsCheckbox
+					? bombsCheckbox.id === "enable-bombs-checkbox"
+						? !bombsCheckbox.checked
+						: bombsCheckbox.checked
+					: false;
 				runtime.bombsDisabled =
-					runtime.disableBombsCheckbox?.checked || !runtime.missilesEnabled;
+					bombsDisabledByCheckbox || !runtime.missilesEnabled;
 
 				runtime.mapSettingsModal.style.display = "none";
 				runtime.statusText.innerText = `MAP SETTINGS UPDATED: ${runtime.mapName}`;
@@ -859,12 +911,19 @@ export function createMenuControls(runtime) {
 	}
 
 	function bindMinimizeStatusBtnClick() {
+		if (!runtime.minimizeStatusBtn) return;
 		runtime.minimizeStatusBtn.onclick = (e) => {
 			e.stopPropagation();
-			const isMinimized = document
-				.getElementById("game-status")
-				.classList.toggle("minimized");
-			runtime.minimizeStatusBtn.innerText = isMinimized ? "+" : "−";
+			const statusPanel = document.getElementById("game-status");
+			const isMinimized = Boolean(statusPanel?.classList.toggle("minimized"));
+			runtime.minimizeStatusBtn.classList.toggle("is-minimized", isMinimized);
+			runtime.minimizeStatusBtn.setAttribute(
+				"aria-expanded",
+				String(!isMinimized),
+			);
+			const label = isMinimized ? "Expand command bar" : "Minimize command bar";
+			runtime.minimizeStatusBtn.title = label;
+			runtime.minimizeStatusBtn.setAttribute("aria-label", label);
 		};
 	}
 

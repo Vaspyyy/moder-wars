@@ -301,10 +301,10 @@ impl Grid {
             if own > 0 && own < self.country_occupied.len() {
                 self.country_occupied[own] += 1;
             }
-            if sov_side >= 0 {
-                // Mark as active warzone land
+            if sov_side >= 0 || own_side >= 0 {
+                // Mark as active warzone land (including occupied land of capitulated nations)
                 self.flags[idx] = f | FLAG_WARZONE;
-                if own_side == sov_side && sov < self.country_controlled.len() {
+                if sov_side >= 0 && own_side == sov_side && sov < self.country_controlled.len() {
                     self.country_controlled[sov] += 1;
                 }
                 let x = idx % self.width;

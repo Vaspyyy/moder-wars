@@ -230,7 +230,7 @@ export function createCountryImportMenu(runtime) {
 		if (!runtime.importCountryModal) return;
 		if (!(runtime.gameMode === "EDITOR" || runtime.godModeActive)) {
 			showAlert(
-				"You can only import from scenario while in the editor or God Mode.",
+				"You can only import from scenario while in the editor or Sandbox Mode.",
 			);
 			return;
 		}

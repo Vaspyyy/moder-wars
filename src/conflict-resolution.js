@@ -1,3 +1,4 @@
+import { getSideDescriptor } from "./format.js";
 import { writeInfluence } from "./influence-grid.js";
 // Explicit live context keeps replacements of arrays/state visible across awaits and callbacks.
 export function createConflictResolution(runtime) {
@@ -403,33 +404,34 @@ export function createConflictResolution(runtime) {
 		if (typeof winnerPoleOverride === "number" && winnerPoleOverride >= 0)
 			winnerSideIdx = winnerPoleOverride;
 
-		let winnerName = "The Winner";
-		const sideUnitCounts = runtime.sides.map((s, i) => ({
-			idx: i,
-			units: runtime.units.filter((u) => u.sideIndex === i).length,
-			side: s,
-		}));
-
-		const strongestWinner = sideUnitCounts
-			.filter((s) => s.idx === winnerSideIdx)
-			.sort((a, b) => b.units - a.units)[0];
-		winnerName = strongestWinner?.side[0]
-			? strongestWinner.side.length > 1
-				? `${strongestWinner.side[0].name} Allies`
-				: strongestWinner.side[0].name
-			: runtime.getSideDisplayName?.(winnerSideIdx) ||
-				`Side ${String.fromCharCode(65 + winnerSideIdx)}`;
+		const winnerSide = runtime.sides[winnerSideIdx] || [];
+		const winnerName =
+			runtime.getSideDisplayName?.(winnerSideIdx) ||
+			(winnerSide.length
+				? getSideDescriptor(winnerSide, {
+						flashpointId: runtime.activeFlashpointId || undefined,
+						sideIndex: winnerSideIdx,
+					}).name
+				: `Side ${String.fromCharCode(65 + winnerSideIdx)}`);
 
 		const isTotalCapitulation =
 			type.includes("FULL_CAPITULATION") || type === "ANNEXATION";
 		const isNegotiatedPeace = type === "PEACE_TREATY";
 
 		const loserNames = runtime.sides
+			.map((side, index) => ({ side, index }))
 			.filter(
-				(side, index) =>
+				({ side, index }) =>
 					runtime.areSidesHostile(winnerSideIdx, index) && side.length > 0,
 			)
-			.map((side) => side[0]?.name || "Unknown")
+			.map(
+				({ side, index }) =>
+					runtime.getSideDisplayName?.(index) ||
+					getSideDescriptor(side, {
+						flashpointId: runtime.activeFlashpointId || undefined,
+						sideIndex: index,
+					}).name,
+			)
 			.join(", ");
 		runtime.presentTreatyNotice?.({
 			type,

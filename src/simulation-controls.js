@@ -64,6 +64,34 @@ export function createSimulationControls(runtime) {
 					return;
 				}
 
+				// W key: toggle weather & cloud shadows
+				if (
+					(e.key === "w" || e.key === "W") &&
+					!active?.closest("button, input, a, summary")
+				) {
+					e.preventDefault();
+					if (typeof runtime.toggleWeather === "function") {
+						runtime.toggleWeather();
+					} else {
+						document.getElementById?.("toggle-weather-btn")?.click();
+					}
+					return;
+				}
+
+				// N key: toggle day/night cycle & city lights
+				if (
+					(e.key === "n" || e.key === "N") &&
+					!active?.closest("button, input, a, summary")
+				) {
+					e.preventDefault();
+					if (typeof runtime.toggleDayNight === "function") {
+						runtime.toggleDayNight();
+					} else {
+						document.getElementById?.("toggle-daynight-btn")?.click();
+					}
+					return;
+				}
+
 				// Z key: instantly zoom out to a global view of the entire world
 				if (e.key === "z" || e.key === "Z") {
 					e.preventDefault();

@@ -52,17 +52,30 @@ function projectedRegions(regions, frame) {
 	return { outline, visible };
 }
 
-function placeLabels(drawing, frame, language) {
+function isSystemFontEnabled() {
+	return (
+		typeof document !== "undefined" &&
+		Boolean(document.body?.classList?.contains("use-system-font"))
+	);
+}
+
+function getAdminRegionFont(useSystemFont) {
+	return useSystemFont
+		? 'italic 600 10.5px system-ui, -apple-system, "Segoe UI", sans-serif'
+		: 'italic 600 10.5px "Playfair Display", Georgia, serif';
+}
+
+function placeLabels(drawing, frame, language, useSystemFont) {
 	const labels = [];
 	const { ctx, mapSize } = frame;
-	ctx.font = "500 10px sans-serif";
+	ctx.font = getAdminRegionFont(useSystemFont);
 	for (const { region, point, width, height } of drawing.visible) {
-		if (labels.length >= 80) break;
-		if (width < 55 || height < 30) continue;
+		if (labels.length >= 44) break;
+		if (width < 82 || height < 40) continue;
 		const text = region.names[language] || region.names.en;
 		if (!text) continue;
 		const labelWidth = ctx.measureText(text).width;
-		if (labelWidth > width * 1.2) continue;
+		if (labelWidth > width * 1.0) continue;
 		const box = {
 			left: point.x - labelWidth / 2 - 4,
 			right: point.x + labelWidth / 2 + 4,
@@ -135,22 +148,31 @@ export function drawAdminRegions(frame) {
 	ctx.save();
 	ctx.setLineDash([4, 4]);
 	ctx.lineWidth = 0.8;
-	ctx.strokeStyle = "rgba(218, 204, 172, 0.22)";
+	ctx.strokeStyle = frame.isWar
+		? "rgba(226, 214, 184, 0.20)"
+		: "rgba(226, 214, 184, 0.24)";
 	ctx.stroke(drawing.outline);
 	ctx.setLineDash([]);
 	if (frame.showLabels !== false && frame.currentZoom >= 5.8) {
 		const language = getLanguage();
-		if (drawing.language !== language) {
-			drawing.labels = placeLabels(drawing, frame, language);
+		const useSystemFont = isSystemFontEnabled();
+		if (
+			drawing.language !== language ||
+			drawing.useSystemFont !== useSystemFont
+		) {
+			drawing.labels = placeLabels(drawing, frame, language, useSystemFont);
 			drawing.language = language;
+			drawing.useSystemFont = useSystemFont;
 		}
-		ctx.font = 'italic 600 9.5px "Playfair Display", Georgia, serif';
+		ctx.font = getAdminRegionFont(useSystemFont);
 		ctx.textAlign = "center";
 		ctx.textBaseline = "middle";
 		ctx.lineJoin = "round";
-		ctx.lineWidth = 2.0;
-		ctx.strokeStyle = "rgba(10, 9, 7, 0.72)";
-		ctx.fillStyle = "rgba(222, 212, 188, 0.54)";
+		ctx.lineWidth = 1.15;
+		ctx.strokeStyle = "rgba(10, 9, 7, 0.52)";
+		ctx.fillStyle = frame.isWar
+			? "rgba(234, 226, 206, 0.56)"
+			: "rgba(234, 226, 206, 0.70)";
 		for (const { text, point } of drawing.labels) {
 			ctx.strokeText(text, point.x, point.y);
 			ctx.fillText(text, point.x, point.y);

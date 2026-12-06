@@ -37,11 +37,11 @@ export function createConflictReset(runtime) {
 			}
 			if (!runtime.godModeActive) {
 				runtime.gameState = "EDITOR_ACTIVE";
-				runtime.statusText.innerText = "Map Editor (Alpha)";
+				runtime.statusText.innerText = "Map Editor";
 			}
 			runtime.setupPanel.style.display = "none";
 			runtime.statsPanel.style.display = "none";
-			runtime.resetBtn.style.display = "block";
+			if (runtime.resetBtn) runtime.resetBtn.style.display = "block";
 			runtime.speedControls.style.display = "none";
 			runtime.forcePeaceBtn.style.display = "none";
 			runtime.unitCountsDiv.style.display = "none";
@@ -83,9 +83,11 @@ export function createConflictReset(runtime) {
 		runtime.statsPanel.style.display = "none";
 		document.getElementById("game-status").style.display = "flex"; // Restore if cinematic
 		runtime.casualtyPanel.style.display = "none";
-		runtime.resetBtn.style.display = runtime.currentScenarioContext
-			? "block"
-			: "none";
+		if (runtime.resetBtn) {
+			runtime.resetBtn.style.display = runtime.currentScenarioContext
+				? "block"
+				: "none";
+		}
 		runtime.restartScenarioBtn.style.display = "block";
 		document.getElementById("speed-controls").style.display = "none";
 		runtime.godModeBtn.style.display =
@@ -95,7 +97,7 @@ export function createConflictReset(runtime) {
 		runtime.godBombBtn.style.display = "none";
 		runtime.godBombActive = false;
 		runtime.godBombSourceId = -1;
-		runtime.godBombBtn.innerText = "GOD BOMB: OFF";
+		runtime.godBombBtn.innerText = "AIRSTRIKE: OFF";
 		runtime.godBombBtn.classList.remove("active");
 		runtime.forcePeaceBtn.style.display = "none";
 		runtime.unitCountsDiv.style.display = "none";

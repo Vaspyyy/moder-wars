@@ -1,4 +1,14 @@
+import {
+	getLoadedAdminRegions,
+	preloadAdminRegions,
+	rasterizeAdminRegionsInBbox,
+} from "./admin-regions.js";
 import { runPeaceConference } from "./peace-conference.js";
+import {
+	getLoadedRiverLines,
+	preloadRiverLines,
+	rasterizeRiversInBbox,
+} from "./river-lines.js";
 import {
 	createSimulationClock,
 	LIVE_SIMULATION_CLOCK_OPTIONS,
@@ -240,6 +250,25 @@ function buildControlSnapshot(runtime) {
 }
 
 /**
+ * Non-blocking preload of admin-1 regions and river lines for peace conferences.
+ * Safe to call repeatedly; returns null on custom terrain or if unavailable.
+ */
+export function preloadPeaceGeodata({ isCustomTerrain = false } = {}) {
+	if (isCustomTerrain) return Promise.resolve(null);
+	try {
+		const opts = { warn: () => {} };
+		const adminP = preloadAdminRegions(opts);
+		const riverP = preloadRiverLines(opts);
+		return Promise.all([
+			adminP?.catch?.(() => null) ?? adminP,
+			riverP?.catch?.(() => null) ?? riverP,
+		]).catch(() => null);
+	} catch (_err) {
+		return Promise.resolve(null);
+	}
+}
+
+/**
  * Zero-copy binary client for the Rust/WASM simulation worker.
  */
 export function createSimulationClient(
@@ -277,8 +306,44 @@ export function createSimulationClient(
 	let pendingPresentationWorkMs = 0;
 	let controlSig = "";
 	let countrySideLookup = new Int8Array(2048).fill(-1);
+	let latestWasmFrameSummary = null;
+	const capitalsTakenByCountry = new Map();
 
 	const now = () => globalThis.performance?.now?.() ?? Date.now();
+
+	function updateLivePersonnel(packedUnits, nominalPersonnel) {
+		const personnelMap =
+			runtime.livePersonnelByCountry instanceof Map
+				? runtime.livePersonnelByCountry
+				: null;
+		if (personnelMap) personnelMap.clear();
+		const targetMap = personnelMap || new Map();
+		let unitCount = 0;
+		if (packedUnits?.length >= 6) {
+			unitCount = Math.floor(packedUnits.length / 6);
+			const u32 = new Uint32Array(
+				packedUnits.buffer,
+				packedUnits.byteOffset,
+				packedUnits.length,
+			);
+			for (let i = 0; i + 5 < packedUnits.length; i += 6) {
+				const bits = u32[i + 4];
+				const countryId = bits & 0xffff;
+				const strengthMult = packedUnits[i + 5];
+				if (
+					countryId > 0 &&
+					Number.isFinite(strengthMult) &&
+					strengthMult > 0
+				) {
+					targetMap.set(
+						countryId,
+						(targetMap.get(countryId) || 0) + strengthMult * nominalPersonnel,
+					);
+				}
+			}
+		}
+		return { unitCount, personnelByCountry: targetMap };
+	}
 
 	function refreshSideLookup() {
 		countrySideLookup = buildCountrySideLookup(runtime.sides || []);
@@ -525,36 +590,141 @@ export function createSimulationClient(
 
 	function commitCapitulationBorders(countryId, winnerSide) {
 		const ctrl = runtime.worldControlMap;
-		const occ = runtime.primaryOccupierMap;
+		const occ = runtime.primaryOccupierMap || runtime.worldOccupierMap;
 		const dom = runtime.dominantSideMap;
 		const land = runtime.landMask;
-		if (!ctrl?.length || !land?.length || countryId <= 0) return;
+		if (!ctrl?.length || !land?.length || !occ?.length || countryId <= 0)
+			return;
 
+		const w = runtime.gridWidth || 0;
+		const h = runtime.gridHeight || 0;
+		const len = ctrl.length;
+		const oldSide =
+			countryId < countrySideLookup.length ? countrySideLookup[countryId] : -1;
 		const fallbackWinnerId =
 			runtime.sides?.[winnerSide]?.find((c) => c?.id && c.id !== countryId)
 				?.id || 0;
 
-		for (let i = 0; i < ctrl.length; i++) {
+		const isHostileHolder = (nId) => {
+			if (!(nId > 0) || nId === countryId) return false;
+			const nSide =
+				nId < countrySideLookup.length ? countrySideLookup[nId] : -1;
+			if (nSide < 0) return false;
+			if (oldSide >= 0) {
+				return typeof runtime.areSidesHostile === "function"
+					? Boolean(runtime.areSidesHostile(oldSide, nSide))
+					: nSide !== oldSide;
+			}
+			if (winnerSide >= 0) {
+				return (
+					nSide === winnerSide ||
+					(typeof runtime.areSidesHostile === "function"
+						? !runtime.areSidesHostile(winnerSide, nSide)
+						: false)
+				);
+			}
+			return true;
+		};
+
+		const heldByVictim = [];
+		for (let i = 0; i < len; i++) {
 			if (land[i] === 0) continue;
-			if (ctrl[i] === countryId || (occ && occ[i] === countryId)) {
-				const occupiedBy = occ ? occ[i] : 0;
-				const recipient =
-					occupiedBy > 0 && occupiedBy !== countryId
-						? occupiedBy
-						: fallbackWinnerId;
-				if (recipient > 0) {
-					ctrl[i] = recipient;
-					if (occ) occ[i] = recipient;
-					if (dom) dom[i] = winnerSide;
+			const holder = occ[i] > 0 ? occ[i] : ctrl[i];
+			if (holder === countryId) heldByVictim.push(i);
+		}
+		if (heldByVictim.length === 0) return;
+
+		if (w > 0 && h > 0 && w * h <= len) {
+			const seeds = [];
+			for (let k = 0; k < heldByVictim.length; k++) {
+				const idx = heldByVictim[k];
+				const x = idx % w;
+				const y = (idx - x) / w;
+				let bestOcc = 0;
+				let bestIsWinnerSide = false;
+				const neighbors = [
+					y > 0 ? idx - w : -1,
+					y + 1 < h ? idx + w : -1,
+					x === 0 ? idx + w - 1 : idx - 1,
+					x + 1 === w ? idx - w + 1 : idx + 1,
+				];
+				for (let n = 0; n < 4; n++) {
+					const nIdx = neighbors[n];
+					if (nIdx < 0 || land[nIdx] === 0) continue;
+					const nHolder = occ[nIdx] > 0 ? occ[nIdx] : ctrl[nIdx];
+					if (!isHostileHolder(nHolder)) continue;
+					const nSide =
+						nHolder < countrySideLookup.length
+							? countrySideLookup[nHolder]
+							: -1;
+					const isWinSide = nSide === winnerSide;
+					if (
+						bestOcc === 0 ||
+						(isWinSide && !bestIsWinnerSide) ||
+						(isWinSide === bestIsWinnerSide && nHolder < bestOcc)
+					) {
+						bestOcc = nHolder;
+						bestIsWinnerSide = isWinSide;
+					}
+				}
+				if (bestOcc > 0) seeds.push(idx, bestOcc);
+			}
+
+			const queue = [];
+			for (let k = 0; k < seeds.length; k += 2) {
+				const idx = seeds[k];
+				const occId = seeds[k + 1];
+				const cur = occ[idx] > 0 ? occ[idx] : ctrl[idx];
+				if (cur !== countryId) continue;
+				occ[idx] = occId;
+				if (dom) {
+					dom[idx] =
+						occId < countrySideLookup.length
+							? countrySideLookup[occId]
+							: winnerSide;
+				}
+				queue.push(idx);
+			}
+
+			let head = 0;
+			while (head < queue.length) {
+				const u = queue[head++];
+				const occId = occ[u];
+				const occSide = dom ? dom[u] : winnerSide;
+				const ux = u % w;
+				const uy = (u - ux) / w;
+				const neighbors = [
+					uy > 0 ? u - w : -1,
+					uy + 1 < h ? u + w : -1,
+					ux === 0 ? u + w - 1 : u - 1,
+					ux + 1 === w ? u - w + 1 : u + 1,
+				];
+				for (let n = 0; n < 4; n++) {
+					const nIdx = neighbors[n];
+					if (nIdx < 0 || land[nIdx] === 0) continue;
+					const cur = occ[nIdx] > 0 ? occ[nIdx] : ctrl[nIdx];
+					if (cur !== countryId) continue;
+					occ[nIdx] = occId;
+					if (dom) dom[nIdx] = occSide;
+					queue.push(nIdx);
 				}
 			}
 		}
 
-		syncCitiesOwnershipFromControlMap();
-		syncPopulationsFromControlMap();
+		// Isolated zero-contact components fall back to winner occupation without mutating sovereign control
+		if (fallbackWinnerId > 0) {
+			for (let k = 0; k < heldByVictim.length; k++) {
+				const idx = heldByVictim[k];
+				const cur = occ[idx] > 0 ? occ[idx] : ctrl[idx];
+				if (cur === countryId) {
+					occ[idx] = fallbackWinnerId;
+					if (dom) dom[idx] = winnerSide;
+				}
+			}
+		}
+
 		runtime.countryLabelAnchors?.clear?.();
 		runtime.adjacencyCache = null;
-		runtime.generateProvinces?.();
 		runtime.influenceLayer?.invalidate?.(runtime.RENDER_LAYERS?.ALL ?? 31);
 	}
 
@@ -597,14 +767,97 @@ export function createSimulationClient(
 		let settlement = null;
 		if (!isWhitePeace) {
 			const { combatants, capitulated } = warCombatants();
+			const w = runtime.gridWidth;
+			const h = runtime.gridHeight;
+			const len = Math.min(ctrl.length, w * h);
+			const prewar =
+				runtime.initialWorldControlMapSnapshot?.length >= len
+					? runtime.initialWorldControlMapSnapshot
+					: null;
+			const ownerSource = prewar || ctrl;
+			const combatantIds = new Set(
+				combatants.map((c) => c.id).filter((id) => id > 0),
+			);
+
+			let minX = w;
+			let maxX = -1;
+			let minY = h;
+			let maxY = -1;
+			for (let i = 0; i < len; i++) {
+				if (land[i] === 0) continue;
+				if (land[i] !== 2 && !combatantIds.has(ownerSource[i])) continue;
+				const x = i % w;
+				const y = (i - x) / w;
+				if (x < minX) minX = x;
+				if (x > maxX) maxX = x;
+				if (y < minY) minY = y;
+				if (y > maxY) maxY = y;
+			}
+
+			let regionOfCell = null;
+			let regionNames = null;
+			let riverMask =
+				runtime.riverMask?.length >= len ? runtime.riverMask : null;
+			let mountainMask = null;
+
+			if (maxX >= minX && maxY >= minY && w > 0 && h > 0) {
+				const resLng = 360 / w;
+				const resLat = 180 / h;
+				/** @type {[number, number, number, number]} */
+				const warBbox = [
+					Math.max(-180, minX * resLng - 180 - resLng),
+					Math.max(-90, minY * resLat - 90 - resLat),
+					Math.min(180, (maxX + 1) * resLng - 180 + resLng),
+					Math.min(90, (maxY + 1) * resLat - 90 + resLat),
+				];
+
+				if (!runtime.isCustomTerrain) {
+					if (getLoadedAdminRegions()?.length) {
+						const rasterized = rasterizeAdminRegionsInBbox(
+							warBbox,
+							ownerSource,
+							w,
+							h,
+							combatantIds,
+						);
+						if (rasterized) {
+							regionOfCell = rasterized.regionOfCell;
+							regionNames = rasterized.regionNames;
+						}
+					}
+					if (!riverMask && getLoadedRiverLines()?.length) {
+						riverMask = rasterizeRiversInBbox(warBbox, w, h, land);
+					}
+				}
+
+				if (runtime.terrainMask?.length >= len) {
+					mountainMask = new Uint8Array(len);
+					const t = runtime.terrainMask;
+					for (let y = minY; y <= maxY; y++) {
+						const row = y * w;
+						for (let x = minX; x <= maxX; x++) {
+							const idx = row + x;
+							if (land[idx] !== 0 && t[idx] > 0.35) mountainMask[idx] = 1;
+						}
+					}
+				}
+			}
+
+			const cities = runtime.cities?.length
+				? runtime.cities
+				: runtime.activeTheaterCities?.length
+					? runtime.activeTheaterCities
+					: null;
+
 			settlement = runPeaceConference({
 				ctrl,
 				occ: occ || null,
 				land,
 				deJure: runtime.deJureMap || null,
-				prewar: runtime.initialWorldControlMapSnapshot || null,
-				gridWidth: runtime.gridWidth,
-				gridHeight: runtime.gridHeight,
+				prewar,
+				gridWidth: w,
+				gridHeight: h,
+				gridRes: runtime.CONFIG?.GRID_RES,
 				combatants,
 				capitulated,
 				winnerSide,
@@ -618,7 +871,41 @@ export function createSimulationClient(
 					return meta?.pop || meta?.basePop || 0;
 				},
 				canLiberate: (id) => Boolean(runtime.countryMetadata?.[id - 1]?.name),
+				regionOfCell,
+				regionNames,
+				riverMask,
+				mountainMask,
+				cities,
+				casualtiesByCountry: runtime.countryCasualties || null,
+				capitalsTakenByCountry,
 			});
+
+			let puppetOverlords =
+				runtime.puppetOverlords instanceof Map ? runtime.puppetOverlords : null;
+			if (!puppetOverlords) {
+				puppetOverlords = new Map();
+				try {
+					runtime.puppetOverlords = puppetOverlords;
+				} catch (_err) {
+					// Ignore if runtime exposes a read-only getter
+				}
+			}
+			for (const [puppetId, overlordId] of settlement.puppets || []) {
+				if (puppetId > 0 && overlordId > 0) {
+					puppetOverlords.set(puppetId, overlordId);
+					const meta = runtime.countryMetadata?.[puppetId - 1];
+					if (meta) meta.overlordId = overlordId;
+				}
+			}
+			for (const libId of settlement.liberated || []) {
+				puppetOverlords.delete(libId);
+				const meta = runtime.countryMetadata?.[libId - 1];
+				if (meta) meta.overlordId = null;
+			}
+			runtime.influenceLayer?.setDiplomacyOverlay?.(puppetOverlords);
+			runtime.influenceLayer?._glRenderer?.setDiplomacyOverlay?.(
+				puppetOverlords,
+			);
 		}
 		const warZone = new Uint8Array(ctrl.length);
 		for (let i = 0; i < ctrl.length; i++) {
@@ -679,6 +966,12 @@ export function createSimulationClient(
 			} else if (type === EVENT_TREATY_OFFER) {
 				onEvent("showTreatyOffer", a, b !== 0);
 			} else if (type === EVENT_CAPITAL_FALLEN) {
+				if (b > 0) {
+					capitalsTakenByCountry.set(
+						b,
+						(capitalsTakenByCountry.get(b) || 0) + 1,
+					);
+				}
 				const meta = runtime.countryMetadata?.[a - 1];
 				const holderMeta = runtime.countryMetadata?.[b - 1];
 				onEvent("presentCapitalFallen", {
@@ -703,6 +996,7 @@ export function createSimulationClient(
 				if (settlement) {
 					onEvent("presentPeaceSettlement", {
 						settlement,
+						puppets: settlement.puppets,
 						treatyType,
 						winnerSide,
 					});
@@ -762,6 +1056,18 @@ export function createSimulationClient(
 			}
 
 			applyStatsFromArrays(frame.sideStats, frame.countryStats);
+			const nominalPersonnel = runtime.CONFIG?.UNIT_TO_SOLDIER_RATIO || 500;
+			const { unitCount, personnelByCountry } = updateLivePersonnel(
+				frame.units,
+				nominalPersonnel,
+			);
+			latestWasmFrameSummary = {
+				tick: frame.tick,
+				unitCount,
+				packedUnits: frame.units || null,
+				nominalPersonnel,
+				personnelByCountry,
+			};
 			onFrame(frame);
 
 			// Update perf history if active
@@ -837,6 +1143,17 @@ export function createSimulationClient(
 			runtime._simTickCount = state.tick;
 			runtime.simFrameCount = state.tick * 2;
 			applyStatsFromArrays(state.sideStats, state.countryStats);
+			const { unitCount, personnelByCountry } = updateLivePersonnel(
+				state.units,
+				nom,
+			);
+			latestWasmFrameSummary = {
+				tick: state.tick,
+				unitCount,
+				packedUnits: state.units || null,
+				nominalPersonnel: nom,
+				personnelByCountry,
+			};
 			runtime.influenceLayer?.clearWasmFrame?.();
 			dispatchEvents(state.events);
 			onEvent("onPoliticalMapChanged");
@@ -852,6 +1169,11 @@ export function createSimulationClient(
 			editGeneration++;
 			// A full stop ends this war: the next start() is a new one.
 			resumeContinuity = null;
+			capitalsTakenByCountry.clear();
+			latestWasmFrameSummary = null;
+			if (runtime.livePersonnelByCountry instanceof Map) {
+				runtime.livePersonnelByCountry.clear();
+			}
 		}
 		active = false;
 		epoch++;
@@ -919,6 +1241,10 @@ export function createSimulationClient(
 		refreshSideLookup();
 		const continuity = resumeContinuity;
 		resumeContinuity = null;
+		if (!continuity) capitalsTakenByCountry.clear();
+		if (!runtime.isCustomTerrain) {
+			preloadPeaceGeodata({ isCustomTerrain: false });
+		}
 		const { payload, transferables } = buildWasmInitPayload(
 			runtime,
 			continuity,
@@ -1114,24 +1440,70 @@ export function createSimulationClient(
 			land[i] = 2;
 		}
 		if (!cells) return false;
+		if (!runtime.isCustomTerrain) {
+			preloadPeaceGeodata({ isCustomTerrain: false });
+		}
 		if (!runtime.sides[sideIdx]) runtime.sides[sideIdx] = [];
-		runtime.sides[sideIdx].push({
+		const initialIndustry =
+			runtime.latestCountryStats?.get(countryId)?.industry ?? 100;
+		if (!runtime.sides[sideIdx].some((c) => c?.id === countryId)) {
+			runtime.sides[sideIdx].push({
+				id: countryId,
+				name: meta.name,
+				color: meta.color,
+				role: "OFFENSE",
+				strategy: "BALANCED",
+				buffState: meta.buffState || "none",
+				overlordId: meta.overlordId || null,
+				initialCells: cells,
+				initialIndustry,
+				joinedMidWar: true,
+			});
+		}
+		if (
+			runtime.initialCombatants &&
+			!runtime.initialCombatants.some((c) => c?.id === countryId)
+		) {
+			runtime.initialCombatants.push({
+				id: countryId,
+				name: meta.name,
+				sideIndex: sideIdx,
+			});
+		}
+		refreshSideLookup();
+		const overviewMember = {
 			id: countryId,
 			name: meta.name,
 			color: meta.color,
-			role: "OFFENSE",
-			strategy: "BALANCED",
-			buffState: meta.buffState || "none",
-			overlordId: meta.overlordId || null,
-			initialCells: cells,
-			joinedMidWar: true,
-		});
-		runtime.initialCombatants?.push({
-			id: countryId,
-			name: meta.name,
-			sideIndex: sideIdx,
-		});
-		refreshSideLookup();
+			initialIndustry,
+		};
+		if (typeof runtime.syncWarOverviewSideMember === "function") {
+			runtime.syncWarOverviewSideMember(overviewMember, sideIdx);
+		} else if (
+			Array.isArray(runtime._warOverviewSides) &&
+			runtime._warOverviewSides.length > 0
+		) {
+			const sideUid = runtime.sideUids?.[sideIdx];
+			let sideEntry =
+				(sideUid &&
+					runtime._warOverviewSides.find((entry) => entry?.uid === sideUid)) ||
+				runtime._warOverviewSides[sideIdx];
+			if (!sideEntry) {
+				sideEntry = {
+					uid: sideUid,
+					name: runtime.getSideDisplayName?.(sideIdx) || meta.name,
+					color: runtime.sideColors?.[sideIdx] || meta.color,
+					countries: [],
+				};
+				runtime._warOverviewSides[sideIdx] = sideEntry;
+			}
+			if (!Array.isArray(sideEntry.countries)) sideEntry.countries = [];
+			if (!sideEntry.countries.some((c) => c?.id === countryId)) {
+				sideEntry.countries.push(overviewMember);
+			}
+			const updatedName = runtime.getSideDisplayName?.(sideIdx);
+			if (updatedName) sideEntry.name = updatedName;
+		}
 		command({
 			type: "JOIN_WAR",
 			countryId,
@@ -1142,6 +1514,9 @@ export function createSimulationClient(
 		runtime.adjacencyCache = null;
 		runtime.recalculateAllBounds?.(true);
 		runtime.updateSidesUI?.();
+		if (runtime._warOverviewSides?.length > 0) {
+			runtime.updateWarOverview?.(true);
+		}
 		runtime.influenceLayer?.invalidate?.(runtime.RENDER_LAYERS?.ALL ?? 31);
 		return true;
 	}
@@ -1227,6 +1602,13 @@ export function createSimulationClient(
 		command,
 		joinWar,
 		syncControls,
+		preloadPeaceGeodata: () =>
+			preloadPeaceGeodata({
+				isCustomTerrain: Boolean(runtime.isCustomTerrain),
+			}),
+		getLatestWasmFrameSummary() {
+			return latestWasmFrameSummary;
+		},
 		get active() {
 			return active;
 		},

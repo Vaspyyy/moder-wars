@@ -1,4 +1,5 @@
 import { updateBattlefieldSoundscape } from "./audio.js";
+import { shouldShowCityLabel } from "./city-visibility.js";
 import { CONFIG } from "./config.js";
 import {
 	_allianceCacheDirty,
@@ -132,8 +133,27 @@ function buildAllianceMaps() {
 	return { keyById, colorByRoot, flagMetaByRoot };
 }
 
+function getMapFontFamily(kind = "display") {
+	const useSystem =
+		typeof document !== "undefined" &&
+		Boolean(document.body?.classList?.contains("use-system-font"));
+	if (useSystem) {
+		return 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+	}
+	if (kind === "ui") {
+		return '"Segoe UI", system-ui, -apple-system, sans-serif';
+	}
+	return '"Playfair Display", Georgia, serif';
+}
+
+function boxesOverlap(a, b) {
+	return (
+		a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+	);
+}
+
 /**
- * Compute lightweight visual anchors for country labels in a single strided scan (~1 ms).
+ * Compute lightweight visual anchors and principal axes for country labels in a single strided scan (~1 ms).
  * Replaces the legacy 1.5s multi-million-cell BFS region flood-fill.
  */
 function computeLabelAnchors(
@@ -151,6 +171,9 @@ function computeLabelAnchors(
 	const counts = new Uint32Array(cap);
 	const sumX = new Float64Array(cap);
 	const sumY = new Float64Array(cap);
+	const sumXX = new Float64Array(cap);
+	const sumYY = new Float64Array(cap);
+	const sumXY = new Float64Array(cap);
 	const minX = new Int32Array(cap).fill(width);
 	const maxX = new Int32Array(cap).fill(-1);
 	const minY = new Int32Array(cap).fill(height);
@@ -168,6 +191,9 @@ function computeLabelAnchors(
 			counts[owner]++;
 			sumX[owner] += x;
 			sumY[owner] += y;
+			sumXX[owner] += x * x;
+			sumYY[owner] += y * y;
+			sumXY[owner] += x * y;
 			if (x < minX[owner]) minX[owner] = x;
 			if (x > maxX[owner]) maxX[owner] = x;
 			if (y < minY[owner]) minY[owner] = y;
@@ -194,6 +220,38 @@ function computeLabelAnchors(
 			gx = Math.round((minX[id] + maxX[id]) * 0.5);
 			gy = Math.round((minY[id] + maxY[id]) * 0.5);
 		}
+
+		// Second-moment principal axis in conformal (dLng*cos(lat), dLat) degree space.
+		// Negate covXY because grid +y goes North while canvas +y goes South.
+		const centroidLat = (cy + 0.5) * res - 90;
+		const cosLat = Math.max(0.2, Math.cos((centroidLat * Math.PI) / 180));
+		const sx = res * cosLat;
+		const sy = res;
+		const varX = Math.max(0, sumXX[id] / c - cx * cx) * sx * sx;
+		const varY = Math.max(0, sumYY[id] / c - cy * cy) * sy * sy;
+		const covXY = -(sumXY[id] / c - cx * cy) * sx * sy;
+
+		const trace = varX + varY;
+		const diff = varX - varY;
+		const disc = Math.hypot(diff, 2 * covXY);
+		const lambda1 = 0.5 * (trace + disc);
+		const lambda2 = 0.5 * Math.max(0, trace - disc);
+		const majorLenDeg = Math.max(res, 3.2 * Math.sqrt(lambda1));
+		const minorLenDeg = Math.max(res, 3.2 * Math.sqrt(lambda2));
+		const eccentricity = lambda2 > 1e-9 ? Math.sqrt(lambda1 / lambda2) : 4.0;
+		const principalAngle = 0.5 * Math.atan2(2 * covXY, diff);
+		let angleRad = 0;
+		if (eccentricity >= 1.4) {
+			angleRad = Math.max(-Math.PI / 4, Math.min(Math.PI / 4, principalAngle));
+		}
+		const delta = Math.abs(principalAngle - angleRad);
+		const cosD = Math.cos(delta);
+		const sinD = Math.sin(delta);
+		const aSemi = Math.max(res * 0.5, majorLenDeg * 0.5);
+		const bSemi = Math.max(res * 0.5, minorLenDeg * 0.5);
+		const fitMajorDeg = 2 / Math.hypot(cosD / aSemi, sinD / bSemi);
+		const fitMinorDeg = 2 / Math.hypot(sinD / aSemi, cosD / bSemi);
+
 		anchors.push({
 			id,
 			count: c * strideArea,
@@ -203,6 +261,11 @@ function computeLabelAnchors(
 			maxLat: (maxY[id] + 1) * res - 90,
 			minLng: minX[id] * res - 180,
 			maxLng: (maxX[id] + 1) * res - 180,
+			majorLenDeg,
+			minorLenDeg,
+			fitMajorDeg,
+			fitMinorDeg,
+			angleRad,
 		});
 	}
 	anchors.sort((a, b) => b.count - a.count || a.id - b.id);
@@ -236,6 +299,7 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 		this._lastAirSyncMs = 0;
 		this._lastSnapshotMs = 0;
 		this._snapshotIntervalMs = 33.3;
+		this._lastInterpAlpha = 1.0;
 		this._lastFadeDecayMs = 0;
 		this._lastLabelRefreshMs = 0;
 		this._labelAnchors = [];
@@ -974,6 +1038,7 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 					Math.min(1, elapsed / Math.max(16, this._snapshotIntervalMs)),
 				);
 			}
+			this._lastInterpAlpha = interpAlpha;
 
 			const seasonPhase = gameTimeDate
 				? (((gameTimeDate.month || 6) - 1) * 30.4375 +
@@ -1131,6 +1196,7 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 				viewportKey,
 				mapSize,
 				enabled: true,
+				isWar,
 				isCustomTerrain,
 				onReady: () => {
 					if (!this._disposed) this.requestRender(RENDER_LAYERS.OVERLAYS);
@@ -1150,6 +1216,8 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 			this._drawBombs(ctx, project, usingWasmBuffers);
 		}
 
+		const occupiedBoxes = [];
+
 		// Country name labels
 		if (showCountryLabels && countryMetadata?.length && worldControlMap) {
 			if (this._labelsDirty || this._labelAnchors.length === 0) {
@@ -1166,22 +1234,36 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 					countryMetadata.length,
 				);
 			}
-			this._drawCountryLabels(ctx, project, width, height);
+			this._drawCountryLabels(ctx, project, width, height, occupiedBoxes);
 		}
 
 		// City names when zoomed in
 		if (zoom >= 5 && cities?.length) {
-			this._drawCityLabels(ctx, project, zoom, width, height, isWar);
+			this._drawCityLabels(
+				ctx,
+				project,
+				zoom,
+				width,
+				height,
+				isWar,
+				occupiedBoxes,
+			);
 		}
 
-		// Frontline soldier counts during war
-		if (isWar && !hideCurvedLabels) {
+		// Unit cluster stack badges (+N) when zoomed out
+		if (showUnitsVisually && !this._replayView && this._glRenderer) {
+			this._drawUnitStackBadges(ctx, project, zoom, width, height);
+		}
+
+		// Theater frontline strength plaques when zoomed out (hide noisy 1K pills at tactical zoom)
+		if (isWar && !hideCurvedLabels && zoom < 6.8) {
 			this._drawFrontSoldierCounts(
 				ctx,
 				project,
 				width,
 				height,
 				usingWasmBuffers,
+				occupiedBoxes,
 			);
 		}
 
@@ -1637,8 +1719,14 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 		ctx.restore();
 	},
 
-	_drawCountryLabels: function (ctx, project, width, height) {
-		const occupied = [];
+	_drawCountryLabels: function (
+		ctx,
+		project,
+		width,
+		height,
+		occupiedBoxes = [],
+	) {
+		const fontFamily = getMapFontFamily("display");
 		ctx.save();
 		ctx.textAlign = "center";
 		ctx.textBaseline = "middle";
@@ -1650,128 +1738,326 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 			if (!meta) continue;
 			const pCenter = project(a.lat, a.lng);
 			if (
-				pCenter.x < -80 ||
-				pCenter.x > width + 80 ||
-				pCenter.y < -40 ||
-				pCenter.y > height + 40
+				pCenter.x < -120 ||
+				pCenter.x > width + 120 ||
+				pCenter.y < -60 ||
+				pCenter.y > height + 60
 			) {
 				continue;
 			}
-			const pMin = project(a.minLat, a.minLng);
-			const pMax = project(a.maxLat, a.maxLng);
-			const bw = Math.abs(pMax.x - pMin.x);
-			const bh = Math.abs(pMax.y - pMin.y);
-			const span = Math.sqrt(bw * bh);
-			const fontSize = Math.min(34, Math.max(0, span / 6.2));
-			if (fontSize < 9) continue;
+
+			let majorPx;
+			let minorPx;
+			if (Number.isFinite(a.fitMajorDeg) && Number.isFinite(a.fitMinorDeg)) {
+				const lat0 = Math.max(-84, a.lat - 0.5);
+				const lat1 = Math.min(84, a.lat + 0.5);
+				const pTop = project(lat1, a.lng);
+				const pBot = project(lat0, a.lng);
+				const pxPerDeg =
+					Math.abs(pBot.y - pTop.y) / Math.max(0.01, lat1 - lat0);
+				majorPx = a.fitMajorDeg * pxPerDeg;
+				minorPx = a.fitMinorDeg * pxPerDeg;
+			} else {
+				const pMin = project(a.minLat, a.minLng);
+				const pMax = project(a.maxLat, a.maxLng);
+				const bw = Math.abs(pMax.x - pMin.x);
+				const bh = Math.abs(pMax.y - pMin.y);
+				majorPx = Math.max(bw, bh);
+				minorPx = Math.min(bw, bh);
+			}
+
+			const maxW = majorPx * 0.72;
+			const maxH = minorPx * 0.6;
+			if (maxW < 18 || maxH < 9) continue;
+
+			let fontSize = Math.min(
+				34,
+				maxH * 0.88,
+				Math.sqrt(majorPx * minorPx) / 5.2,
+			);
+			if (fontSize < 8.5) continue;
 
 			const rawLabel = String(
 				meta.displayName || meta.name || "",
 			).toUpperCase();
 			if (!rawLabel) continue;
-			const label =
+			let label =
 				fontSize >= 13 && rawLabel.length <= 16
 					? rawLabel.split("").join("\u2009")
 					: rawLabel;
-
-			const estW = rawLabel.length * fontSize * 0.78;
-			const estH = fontSize * 1.25;
-			const left = pCenter.x - estW * 0.5;
-			const top = pCenter.y - estH * 0.5;
-
-			let overlaps = false;
-			for (let j = 0; j < occupied.length; j++) {
-				const o = occupied[j];
-				if (
-					left < o.right &&
-					left + estW > o.left &&
-					top < o.bottom &&
-					top + estH > o.top
-				) {
-					overlaps = true;
-					break;
+			ctx.font = `900 ${Math.round(fontSize * 10) / 10}px ${fontFamily}`;
+			let measuredW = ctx.measureText(label).width;
+			if (measuredW > maxW && measuredW > 0) {
+				fontSize = fontSize * (maxW / measuredW);
+				if (fontSize < 8.5) continue;
+				label =
+					fontSize >= 13 && rawLabel.length <= 16
+						? rawLabel.split("").join("\u2009")
+						: rawLabel;
+				ctx.font = `900 ${Math.round(fontSize * 10) / 10}px ${fontFamily}`;
+				measuredW = ctx.measureText(label).width;
+				if (measuredW > maxW && measuredW > 0) {
+					fontSize = fontSize * (maxW / measuredW);
 				}
 			}
-			if (overlaps) continue;
-			occupied.push({
-				left,
-				top,
-				right: left + estW,
-				bottom: top + estH,
-			});
+			if (fontSize < 8.5) continue;
 
-			// Paradox grand-strategy engraved serif cartographic typography
-			ctx.font = `900 ${Math.round(fontSize)}px "Playfair Display", Georgia, serif`;
-			ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
-			ctx.shadowBlur = Math.max(4, fontSize * 0.28);
-			ctx.shadowOffsetY = 1.5;
-			ctx.lineWidth = Math.max(2.0, fontSize * 0.12);
-			ctx.strokeStyle = "rgba(10, 9, 7, 0.78)";
-			ctx.strokeText(label, pCenter.x, pCenter.y);
-			ctx.fillStyle = "rgba(238, 229, 206, 0.92)";
-			ctx.fillText(label, pCenter.x, pCenter.y);
-			ctx.shadowBlur = 0;
-			ctx.shadowOffsetY = 0;
+			const finalFontPx = Math.round(fontSize * 10) / 10;
+			ctx.font = `900 ${finalFontPx}px ${fontFamily}`;
+			measuredW = ctx.measureText(label).width;
+
+			const angle = a.angleRad || 0;
+			const cosA = Math.abs(Math.cos(angle));
+			const sinA = Math.abs(Math.sin(angle));
+			const labelH = finalFontPx * 1.15;
+			const envW = measuredW * cosA + labelH * sinA + 8;
+			const envH = measuredW * sinA + labelH * cosA + 6;
+			const box = {
+				left: pCenter.x - envW * 0.5,
+				top: pCenter.y - envH * 0.5,
+				right: pCenter.x + envW * 0.5,
+				bottom: pCenter.y + envH * 0.5,
+			};
+			if (occupiedBoxes.some((o) => boxesOverlap(box, o))) continue;
+			occupiedBoxes.push(box);
+
+			// Softened Paradox map-paper serif cartographic typography
+			ctx.save();
+			ctx.translate(pCenter.x, pCenter.y);
+			if (angle !== 0) ctx.rotate(angle);
+			ctx.shadowColor = "rgba(20, 18, 15, 0.35)";
+			ctx.shadowBlur = Math.max(2, finalFontPx * 0.16);
+			ctx.shadowOffsetY = 1.0;
+			ctx.lineWidth = Math.max(1.4, finalFontPx * 0.085);
+			ctx.strokeStyle = "rgba(20, 18, 15, 0.55)";
+			ctx.strokeText(label, 0, 0);
+			ctx.fillStyle = "rgba(238, 229, 206, 0.90)";
+			ctx.fillText(label, 0, 0);
+			ctx.restore();
 		}
 		ctx.restore();
 	},
 
-	_drawCityLabels: (ctx, project, zoom, width, height, isWar) => {
+	_drawCityLabels: (
+		ctx,
+		project,
+		zoom,
+		width,
+		height,
+		isWar,
+		occupiedBoxes = [],
+	) => {
 		const list =
 			isWar && activeTheaterCities?.length ? activeTheaterCities : cities;
-		const minPop = zoom >= 7 ? 0 : zoom >= 6 ? 150_000 : 800_000;
-		const placed = [];
+		const displayFont = getMapFontFamily("display");
+		const uiFont = getMapFontFamily("ui");
 		const seenNames = new Set();
 		ctx.save();
-		ctx.textAlign = "left";
 		ctx.textBaseline = "middle";
 		ctx.lineJoin = "round";
 		let drawn = 0;
-		for (let i = 0; i < list.length && drawn < 90; i++) {
-			const c = list[i];
-			if (!c.isCapital && (!showNonCapitalCities || (c.pop || 0) < minPop)) {
+
+		// Two passes: high-priority capitals place first with N/S/E/W fallback offsets,
+		// then non-capitals place cleanly without overlapping country or capital labels.
+		for (let pass = 0; pass < 2 && drawn < 90; pass++) {
+			const wantCapital = pass === 0;
+			for (let i = 0; i < list.length && drawn < 90; i++) {
+				const c = list[i];
+				if (Boolean(c?.isCapital) !== wantCapital) continue;
+				if (
+					!shouldShowCityLabel(c, zoom, {
+						showNonCapitals: showNonCapitalCities,
+					})
+				) {
+					continue;
+				}
+				const name = String(c.name || "").trim();
+				if (!name) continue;
+				const nameKey = name.toLowerCase();
+				if (seenNames.has(nameKey)) continue;
+				const p = project(c.lat, c.lng);
+				if (p.x < 12 || p.x > width - 16 || p.y < 48 || p.y > height - 16)
+					continue;
+
+				const fontPx = c.isCapital ? 11.5 : 9.5;
+				ctx.font = c.isCapital
+					? `700 ${fontPx}px ${displayFont}`
+					: `600 ${fontPx}px ${uiFont}`;
+				const text = c.isCapital ? name.toUpperCase() : name;
+				const tw = ctx.measureText(text).width;
+
+				const candidates = c.isCapital
+					? [
+							{
+								align: "left",
+								x: p.x + 9,
+								y: p.y,
+								box: {
+									left: p.x + 7,
+									top: p.y - 7,
+									right: p.x + 13 + tw,
+									bottom: p.y + 7,
+								},
+							},
+							{
+								align: "center",
+								x: p.x,
+								y: p.y - 12,
+								box: {
+									left: p.x - tw * 0.5 - 3,
+									top: p.y - 19,
+									right: p.x + tw * 0.5 + 3,
+									bottom: p.y - 5,
+								},
+							},
+							{
+								align: "center",
+								x: p.x,
+								y: p.y + 13,
+								box: {
+									left: p.x - tw * 0.5 - 3,
+									top: p.y + 6,
+									right: p.x + tw * 0.5 + 3,
+									bottom: p.y + 20,
+								},
+							},
+							{
+								align: "right",
+								x: p.x - 9,
+								y: p.y,
+								box: {
+									left: p.x - 13 - tw,
+									top: p.y - 7,
+									right: p.x - 7,
+									bottom: p.y + 7,
+								},
+							},
+							{
+								align: "center",
+								x: p.x,
+								y: p.y - 20,
+								box: {
+									left: p.x - tw * 0.5 - 3,
+									top: p.y - 27,
+									right: p.x + tw * 0.5 + 3,
+									bottom: p.y - 13,
+								},
+							},
+							{
+								align: "center",
+								x: p.x,
+								y: p.y + 20,
+								box: {
+									left: p.x - tw * 0.5 - 3,
+									top: p.y + 13,
+									right: p.x + tw * 0.5 + 3,
+									bottom: p.y + 27,
+								},
+							},
+						]
+					: [
+							{
+								align: "left",
+								x: p.x + 9,
+								y: p.y,
+								box: {
+									left: p.x + 7,
+									top: p.y - 7,
+									right: p.x + 13 + tw,
+									bottom: p.y + 7,
+								},
+							},
+						];
+
+				let chosen = null;
+				for (let k = 0; k < candidates.length; k++) {
+					const cand = candidates[k];
+					const b = cand.box;
+					if (
+						b.left < 8 ||
+						b.right > width - 8 ||
+						b.top < 46 ||
+						b.bottom > height - 10
+					) {
+						continue;
+					}
+					if (!occupiedBoxes.some((o) => boxesOverlap(b, o))) {
+						chosen = cand;
+						break;
+					}
+				}
+				if (!chosen) continue;
+
+				seenNames.add(nameKey);
+				occupiedBoxes.push(chosen.box);
+
+				ctx.textAlign = chosen.align;
+				ctx.shadowColor = "rgba(20, 18, 15, 0.30)";
+				ctx.shadowBlur = 2;
+				ctx.shadowOffsetY = 1;
+				ctx.lineWidth = 2.0;
+				ctx.strokeStyle = "rgba(20, 18, 15, 0.58)";
+				ctx.strokeText(text, chosen.x, chosen.y);
+				ctx.fillStyle = c.isCapital ? "#f0cf7b" : "rgba(225, 218, 202, 0.88)";
+				ctx.fillText(text, chosen.x, chosen.y);
+				drawn++;
+			}
+		}
+		ctx.restore();
+	},
+
+	_drawUnitStackBadges: function (ctx, project, zoom, width, height) {
+		const badges = this._glRenderer?.getUnitStackBadges?.();
+		if (!badges?.length) return;
+		const alpha = this._lastInterpAlpha ?? 1.0;
+		const zoomScale = Math.min(2.35, Math.max(0.5, 1.24 ** (zoom - 3.2)));
+		const halfW = 14.0 * zoomScale * 0.5;
+		const halfH = 9.6 * zoomScale * 0.5;
+		const placedBadges = [];
+
+		ctx.save();
+		ctx.font = '800 9px "JetBrains Mono", ui-monospace, monospace';
+		ctx.textAlign = "center";
+		ctx.textBaseline = "middle";
+
+		for (let i = 0; i < badges.length; i++) {
+			const b = badges[i];
+			if (b.count <= 1) continue;
+			let dlng = b.lng - b.prevLng;
+			if (dlng > 180) dlng -= 360;
+			else if (dlng < -180) dlng += 360;
+			const lng = b.prevLng + dlng * alpha;
+			const lat = b.prevLat + (b.lat - b.prevLat) * alpha;
+			const p = project(lat, lng);
+			if (p.x < -32 || p.x > width + 32 || p.y < -32 || p.y > height + 32) {
 				continue;
 			}
-			const name = String(c.name || "").trim();
-			if (!name) continue;
-			const nameKey = name.toLowerCase();
-			if (seenNames.has(nameKey)) continue;
-			const p = project(c.lat, c.lng);
-			if (p.x < 12 || p.x > width - 60 || p.y < 52 || p.y > height - 20)
-				continue;
-
-			const fontPx = c.isCapital ? 11.5 : 9.5;
-			ctx.font = c.isCapital
-				? `700 ${fontPx}px "Playfair Display", Georgia, serif`
-				: `600 ${fontPx}px "Segoe UI", system-ui, sans-serif`;
-			const text = c.isCapital ? name.toUpperCase() : name;
+			const text = `+${b.count}`;
 			const tw = ctx.measureText(text).width;
+			const pillW = Math.max(15, Math.ceil(tw + 6));
+			const pillH = 11;
+			const x = Math.round(p.x + halfW - 4);
+			const y = Math.round(p.y - halfH - 5);
 			const box = {
-				left: p.x + 7,
-				top: p.y - 7,
-				right: p.x + 13 + tw,
-				bottom: p.y + 7,
+				left: x - 1,
+				top: y - 1,
+				right: x + pillW + 1,
+				bottom: y + pillH + 1,
 			};
-			if (
-				placed.some(
-					(o) =>
-						box.left < o.right &&
-						box.right > o.left &&
-						box.top < o.bottom &&
-						box.bottom > o.top,
-				)
-			) {
-				continue;
-			}
-			seenNames.add(nameKey);
-			placed.push(box);
+			if (placedBadges.some((o) => boxesOverlap(box, o))) continue;
+			placedBadges.push(box);
 
-			ctx.lineWidth = 2.6;
-			ctx.strokeStyle = "rgba(8, 7, 6, 0.90)";
-			ctx.strokeText(text, p.x + 9, p.y);
-			ctx.fillStyle = c.isCapital ? "#f0cf7b" : "rgba(225, 218, 202, 0.88)";
-			ctx.fillText(text, p.x + 9, p.y);
-			drawn++;
+			const accent = (sideColors[b.side] || "rgba(216, 178, 92, 1)").replace(
+				rgbaRe,
+				"0.92)",
+			);
+			ctx.fillStyle = "rgba(14, 16, 20, 0.94)";
+			ctx.fillRect(x, y, pillW, pillH);
+			ctx.strokeStyle = accent;
+			ctx.lineWidth = 1;
+			ctx.strokeRect(x + 0.5, y + 0.5, pillW - 1, pillH - 1);
+			ctx.fillStyle = "#f7eed6";
+			ctx.fillText(text, x + pillW * 0.5, y + pillH * 0.5 + 0.5);
 		}
 		ctx.restore();
 	},
@@ -1782,9 +2068,67 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 		width,
 		height,
 		usingWasmBuffers,
+		occupiedBoxes = [],
 	) {
-		const clusters = new Map();
+		const CLUSTER_RADIUS_PX = 64;
+		const CLUSTER_RADIUS_SQ = CLUSTER_RADIUS_PX * CLUSTER_RADIUS_PX;
+		const clusters = [];
+		const cellMap = new Map();
 		const nom = CONFIG.UNIT_TO_SOLDIER_RATIO || 10_000;
+
+		const addSample = (lat, lng, side, personnel) => {
+			const p = project(lat, lng);
+			if (p.x < -80 || p.x > width + 80 || p.y < -40 || p.y > height + 80) {
+				return;
+			}
+			const gx = Math.floor(p.x / CLUSTER_RADIUS_PX);
+			const gy = Math.floor(p.y / CLUSTER_RADIUS_PX);
+			let matched = null;
+			let bestD2 = CLUSTER_RADIUS_SQ;
+			for (let dy = -1; dy <= 1; dy++) {
+				for (let dx = -1; dx <= 1; dx++) {
+					const key = `${side}:${gx + dx}:${gy + dy}`;
+					const bucket = cellMap.get(key);
+					if (!bucket) continue;
+					for (let k = 0; k < bucket.length; k++) {
+						const cl = bucket[k];
+						const rx = p.x - cl.cx;
+						const ry = p.y - cl.cy;
+						const d2 = rx * rx + ry * ry;
+						if (d2 <= bestD2) {
+							bestD2 = d2;
+							matched = cl;
+						}
+					}
+				}
+			}
+			if (matched) {
+				matched.personnel += personnel;
+				matched.xSum += p.x;
+				matched.ySum += p.y;
+				matched.count++;
+				matched.cx = matched.xSum / matched.count;
+				matched.cy = matched.ySum / matched.count;
+			} else {
+				const cl = {
+					side,
+					personnel,
+					xSum: p.x,
+					ySum: p.y,
+					cx: p.x,
+					cy: p.y,
+					count: 1,
+				};
+				clusters.push(cl);
+				const key = `${side}:${gx}:${gy}`;
+				let bucket = cellMap.get(key);
+				if (!bucket) {
+					bucket = [];
+					cellMap.set(key, bucket);
+				}
+				bucket.push(cl);
+			}
+		};
 
 		if (usingWasmBuffers && this._wasmUnits?.length) {
 			const f32 = this._wasmUnits;
@@ -1795,77 +2139,72 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 				const bits = u32[i + 4];
 				const side = (bits >>> 16) & 0xf;
 				const str = f32[i + 5];
-				const personnel = str * nom;
-				const bx = Math.floor((lng + 180) / 8);
-				const by = Math.floor((lat + 90) / 8);
-				const key = (side << 16) | (by << 8) | bx;
-				let cl = clusters.get(key);
-				if (!cl) {
-					cl = { side, personnel: 0, latSum: 0, lngSum: 0, count: 0 };
-					clusters.set(key, cl);
-				}
-				cl.personnel += personnel;
-				cl.latSum += lat;
-				cl.lngSum += lng;
-				cl.count++;
+				addSample(lat, lng, side, str * nom);
 			}
 		} else if (units?.length) {
 			for (let i = 0; i < units.length; i++) {
 				const u = units[i];
-				const personnel = u.personnel || nom;
-				const bx = Math.floor((u.lng + 180) / 8);
-				const by = Math.floor((u.lat + 90) / 8);
-				const key = (u.sideIndex << 16) | (by << 8) | bx;
-				let cl = clusters.get(key);
-				if (!cl) {
-					cl = {
-						side: u.sideIndex,
-						personnel: 0,
-						latSum: 0,
-						lngSum: 0,
-						count: 0,
-					};
-					clusters.set(key, cl);
-				}
-				cl.personnel += personnel;
-				cl.latSum += u.lat;
-				cl.lngSum += u.lng;
-				cl.count++;
+				addSample(u.lat, u.lng, u.sideIndex, u.personnel || nom);
 			}
 		}
 
-		if (clusters.size === 0) return;
+		if (clusters.length === 0) return;
 
 		ctx.save();
 		ctx.font = '700 10px "JetBrains Mono", ui-monospace, monospace';
 		ctx.textAlign = "left";
 		ctx.textBaseline = "middle";
-		for (const cl of clusters.values()) {
-			if (cl.count < 2 || cl.personnel < 1000) continue;
-			const p = project(cl.latSum / cl.count, cl.lngSum / cl.count);
-			if (p.x < 16 || p.x > width - 64 || p.y < 60 || p.y > height - 24)
-				continue;
+		for (let i = 0; i < clusters.length; i++) {
+			const cl = clusters[i];
+			if (cl.count < 2 || cl.personnel < 5000) continue;
 			const text =
 				cl.personnel >= 1_000_000
 					? `${(cl.personnel / 1_000_000).toFixed(1)}M`
 					: `${Math.round(cl.personnel / 1000)}K`;
 			const tw = ctx.measureText(text).width + 14;
-			const x = Math.round(p.x - tw * 0.5);
-			const y = Math.round(p.y - 24);
+			const baseX = Math.round(cl.cx - tw * 0.5);
+			const candidates = [Math.round(cl.cy - 24), Math.round(cl.cy + 12)];
+			let chosenY = null;
+			let chosenBox = null;
+			for (let k = 0; k < candidates.length; k++) {
+				const cy = candidates[k];
+				if (
+					baseX < 10 ||
+					baseX + tw > width - 10 ||
+					cy < 52 ||
+					cy + 16 > height - 16
+				) {
+					continue;
+				}
+				const box = {
+					left: baseX - 2,
+					top: cy - 2,
+					right: baseX + tw + 2,
+					bottom: cy + 18,
+				};
+				if (!occupiedBoxes.some((o) => boxesOverlap(box, o))) {
+					chosenY = cy;
+					chosenBox = box;
+					break;
+				}
+			}
+			if (chosenY === null || !chosenBox) continue;
+			occupiedBoxes.push(chosenBox);
+
 			const color = (sideColors[cl.side] || "rgba(200,200,200,1)").replace(
 				rgbaRe,
 				"1)",
 			);
 			// HOI4 beveled brass-and-steel army-group strength plaque
 			ctx.fillStyle = "rgba(18, 20, 23, 0.92)";
-			ctx.fillRect(x, y, tw, 16);
+			ctx.fillRect(baseX, chosenY, tw, 16);
 			ctx.strokeStyle = "rgba(200, 162, 83, 0.65)";
 			ctx.lineWidth = 1;
-			ctx.strokeRect(x + 0.5, y + 0.5, tw - 1, 15);
+			ctx.strokeRect(baseX + 0.5, chosenY + 0.5, tw - 1, 15);
 			ctx.fillStyle = color;
-			ctx.fillRect(x + 1, y + 1, 3, 14);
+			ctx.fillRect(baseX + 1, chosenY + 1, 3, 14);
 			ctx.fillStyle = "#f2ead8";
-			ctx.fillText(text, x + 7, y + 8.5);
+			ctx.fillText(text, baseX + 7, chosenY + 8.5);
 		}
 		ctx.restore();
 	},

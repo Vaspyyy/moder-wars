@@ -3,6 +3,7 @@
  * timeline of every finished war with its treaty, losses, headlines and timelapse.
  */
 import { powerSeries } from "./chronicle.js";
+import { showConfirm } from "./dialogs.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -41,15 +42,21 @@ export function createChronicleView(doc, hooks) {
 		const clear = el("button", "mini-btn chronicle-clear", "Clear");
 		clear.type = "button";
 		clear.title = "Forget the chronicle of this scenario";
-		clear.addEventListener("click", () => {
-			if (
-				globalThis.confirm?.("Clear the chronicle for this scenario?") === false
-			)
-				return;
+		clear.addEventListener("click", async () => {
+			const confirmed = await showConfirm(
+				"Clear the chronicle for this scenario?",
+				{
+					title: "Clear Chronicle",
+					okLabel: "Clear",
+					cancelLabel: "Cancel",
+					danger: true,
+				},
+			);
+			if (!confirmed) return;
 			hooks.clear();
 			render();
 		});
-		const close = el("button", "chronicle-close", "×");
+		const close = el("button", "chronicle-close hud-close-btn", "×");
 		close.type = "button";
 		close.title = "Close (Esc)";
 		close.addEventListener("click", () => hide());

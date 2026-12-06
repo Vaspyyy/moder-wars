@@ -4,20 +4,20 @@ export function createSandboxControls(runtime) {
 		runtime.godBombBtn.addEventListener("click", () => {
 			runtime.godBombActive = !runtime.godBombActive;
 			runtime.godBombBtn.innerText = runtime.godBombActive
-				? "GOD BOMB: ON"
-				: "GOD BOMB: OFF";
+				? "AIRSTRIKE: ON"
+				: "AIRSTRIKE: OFF";
 			runtime.godBombBtn.classList.toggle("active", runtime.godBombActive);
 
 			if (runtime.godBombActive) {
 				runtime.godBombSourceId = -1;
 				runtime.statusText.innerText =
-					"GOD BOMB ACTIVE: Click a country to set as sender";
+					"AIRSTRIKE ACTIVE: Click a country to set as sender";
 				runtime.map.getContainer().classList.add("painting-cursor");
 				runtime.countryInspector.style.display = "none";
 			} else {
 				runtime.godBombSourceId = -1;
 				runtime.statusText.innerText = runtime.godModeActive
-					? "GOD MODE: Map Editing Active"
+					? "Sandbox Mode: Map Editing Active"
 					: "Simulation Continued";
 				runtime.map.getContainer().classList.remove("painting-cursor");
 			}
@@ -31,11 +31,11 @@ export function createSandboxControls(runtime) {
 				runtime.resetLocalSimulationClock();
 			}
 			if (!runtime.godModeActive) {
-				// Activate God Mode
+				// Activate Sandbox Mode
 				runtime.godModeActive = true;
 				runtime.godBombActive = false;
 				if (runtime.godBombBtn) {
-					runtime.godBombBtn.innerText = "GOD BOMB: OFF";
+					runtime.godBombBtn.innerText = "AIRSTRIKE: OFF";
 					runtime.godBombBtn.classList.remove("active");
 				}
 				runtime.preGodModeState = runtime.gameState;
@@ -67,8 +67,8 @@ export function createSandboxControls(runtime) {
 				}
 
 				runtime.statusText.innerText = runtime.currentScenarioContext
-					? `GOD MODE // REMIXING: ${runtime.currentScenarioContext.name}`
-					: "GOD MODE: Map Editing Active";
+					? `SANDBOX // ${runtime.currentScenarioContext.name}`
+					: "Sandbox Mode: Map Editing Active";
 				runtime.updateRestartVisibility();
 			} else {
 				// Deactivate God Mode
@@ -107,7 +107,7 @@ export function createSandboxControls(runtime) {
 					runtime.terrainControls.style.display = "none";
 
 				runtime.godBombBtn.style.display = "none";
-				runtime.godBombBtn.innerText = "GOD BOMB: OFF";
+				runtime.godBombBtn.innerText = "AIRSTRIKE: OFF";
 				runtime.godBombBtn.classList.remove("active");
 				runtime.countryInspector.style.display = "none";
 				runtime.map.getContainer().classList.remove("painting-cursor");
@@ -144,9 +144,11 @@ export function createSandboxControls(runtime) {
 					runtime.updateSidesUI();
 				} else if (runtime.gameState === "SIMULATING") {
 					runtime.statsPanel.style.display = "block";
-					runtime.statusText.innerText = runtime.ffaMode
-						? "Free For All Active"
-						: "Global Conflict Active";
+					runtime.statusText.innerText =
+						runtime.getActiveConflictStatusTitle?.() ||
+						runtime.currentWar?.title ||
+						runtime.currentScenarioContext?.name ||
+						(runtime.ffaMode ? "Free-for-All Conflict" : "Modern Conflict");
 				} else {
 					// Safety fallback: transition any orphaned state to setup mode
 					runtime.gameState = "SELECTING_P1";

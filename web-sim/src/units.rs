@@ -41,6 +41,8 @@ pub struct Units {
     pub side: Vec<u8>,
     pub kind: Vec<u8>,
     pub org: Vec<f32>,
+    /// Entrenchment level `0.0..=1.0`; builds while holding friendly ground, decays on movement.
+    pub entrench: Vec<f32>,
     pub flags: Vec<u8>,
     pub deploy_ticks: Vec<u16>,
     pub victory_boost: Vec<u16>,
@@ -85,6 +87,7 @@ impl Units {
             side: Vec::with_capacity(4096),
             kind: Vec::with_capacity(4096),
             org: Vec::with_capacity(4096),
+            entrench: Vec::with_capacity(4096),
             flags: Vec::with_capacity(4096),
             deploy_ticks: Vec::with_capacity(4096),
             victory_boost: Vec::with_capacity(4096),
@@ -125,6 +128,7 @@ impl Units {
         self.side.clear();
         self.kind.clear();
         self.org.clear();
+        self.entrench.clear();
         self.flags.clear();
         self.deploy_ticks.clear();
         self.victory_boost.clear();
@@ -238,6 +242,7 @@ impl Units {
         self.side.push(side);
         self.kind.push(kind & 3);
         self.org.push(100.0);
+        self.entrench.push(0.0);
         self.flags.push(if is_alpenjager {
             UNIT_FLAG_ALPENJAGER
         } else {
@@ -269,6 +274,7 @@ impl Units {
         self.side.swap_remove(i);
         self.kind.swap_remove(i);
         self.org.swap_remove(i);
+        self.entrench.swap_remove(i);
         self.flags.swap_remove(i);
         self.deploy_ticks.swap_remove(i);
         self.victory_boost.swap_remove(i);
@@ -442,6 +448,9 @@ impl Units {
                 let total_p = (self.personnel[i] + move_p).max(1) as f32;
                 self.org[i] = (self.org[i] * self.personnel[i] as f32
                     + self.org[j] * move_p as f32)
+                    / total_p;
+                self.entrench[i] = (self.entrench[i] * self.personnel[i] as f32
+                    + self.entrench[j] * move_p as f32)
                     / total_p;
                 self.personnel[i] += move_p;
                 self.personnel_cap[i] += move_cap;

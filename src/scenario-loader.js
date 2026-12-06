@@ -207,9 +207,14 @@ export function createScenarioLoader(context, loadSession) {
 			// Older imagery fields remain readable; all scenarios now use Atlas.
 			if (data.disableCountryGradient !== undefined) {
 				context.setDisableCountryGradient(data.disableCountryGradient);
-				if (context.disableCountryGradientCheckbox) {
-					context.disableCountryGradientCheckbox.checked =
-						context.disableCountryGradient;
+				const gradCheckbox =
+					context.showCountryGradientCheckbox ||
+					context.disableCountryGradientCheckbox;
+				if (gradCheckbox) {
+					gradCheckbox.checked =
+						gradCheckbox.id === "show-country-gradient-checkbox"
+							? !context.disableCountryGradient
+							: context.disableCountryGradient;
 				}
 			}
 
@@ -235,18 +240,28 @@ export function createScenarioLoader(context, loadSession) {
 			if (context.mapSettingsMissilesCheckbox) {
 				context.mapSettingsMissilesCheckbox.checked = !!context.missilesEnabled;
 			}
-			if (context.disableBombsCheckbox) {
-				context.disableBombsCheckbox.checked = !context.missilesEnabled;
+			const bombsCheckbox =
+				context.enableBombsCheckbox || context.disableBombsCheckbox;
+			if (bombsCheckbox) {
+				bombsCheckbox.checked =
+					bombsCheckbox.id === "enable-bombs-checkbox"
+						? !!context.missilesEnabled
+						: !context.missilesEnabled;
 			}
+			const bombsDisabledByCheckbox = bombsCheckbox
+				? bombsCheckbox.id === "enable-bombs-checkbox"
+					? !bombsCheckbox.checked
+					: bombsCheckbox.checked
+				: false;
 			context.setBombsDisabled(
-				context.disableBombsCheckbox?.checked || !context.missilesEnabled,
+				bombsDisabledByCheckbox || !context.missilesEnabled,
 			);
 			if (context.timeSystemCheckbox) {
 				context.timeSystemCheckbox.checked = data.timeEnabled === true;
 			}
 			if (data.startDate) {
 				if (context.timeYearInput)
-					context.timeYearInput.value = String(data.startDate.year || 1936);
+					context.timeYearInput.value = String(data.startDate.year || 2026);
 				if (context.timeMonthInput)
 					context.timeMonthInput.value = String(data.startDate.month || 1);
 				if (context.timeDayInput)
@@ -659,13 +674,13 @@ export function createScenarioLoader(context, loadSession) {
 				context.setupPanel.style.display = "block";
 				context.editorToolbox.style.display = "none";
 				context.godModeBtn.style.display = "block";
-				context.resetBtn.style.display = "block";
+				if (context.resetBtn) context.resetBtn.style.display = "block";
 				context.statsPanel.style.display = "none";
 			} else {
 				context.setGameState("EDITOR_ACTIVE");
 				context.statusText.innerText = context.currentScenarioContext
 					? `REMIXING: ${context.currentScenarioContext.name}`
-					: "Map Editor (Alpha)";
+					: "Map Editor";
 				context.setupPanel.style.display = "none";
 				context.editorToolbox.style.display = "flex";
 				context.statsPanel.style.display = "none";

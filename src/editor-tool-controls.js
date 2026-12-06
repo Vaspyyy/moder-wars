@@ -11,7 +11,7 @@ export function createEditorToolControls(runtime) {
 		runtime.editorPaintBtn.addEventListener("click", () => {
 			if (runtime.gameState === "EDITOR_PAINTING") {
 				runtime.gameState = "EDITOR_ACTIVE";
-				runtime.statusText.innerText = "Map Editor (Alpha)";
+				runtime.statusText.innerText = "Map Editor";
 				runtime.editorPaintBtn.classList.remove("active");
 				runtime.map.getContainer().classList.remove("painting-cursor");
 				runtime.brushControls.style.display = "none";
@@ -38,7 +38,7 @@ export function createEditorToolControls(runtime) {
 			) {
 				const wasTerrain = runtime.gameState === "EDITOR_FILLING_TERRAIN";
 				runtime.gameState = "EDITOR_ACTIVE";
-				runtime.statusText.innerText = "Map Editor (Alpha)";
+				runtime.statusText.innerText = "Map Editor";
 				runtime.editorFillBtn.classList.remove("active");
 				runtime.map.getContainer().classList.remove("painting-cursor");
 				// If we were filling terrain, return to the terrain menu state
@@ -77,7 +77,7 @@ export function createEditorToolControls(runtime) {
 		runtime.editorUnclaimBtn.addEventListener("click", () => {
 			if (runtime.gameState === "EDITOR_UNCLAIMING") {
 				runtime.gameState = "EDITOR_ACTIVE";
-				runtime.statusText.innerText = "Map Editor (Alpha)";
+				runtime.statusText.innerText = "Map Editor";
 				runtime.editorUnclaimBtn.classList.remove("active");
 				runtime.map.getContainer().classList.remove("painting-cursor");
 				runtime.brushControls.style.display = "none";
@@ -101,7 +101,7 @@ export function createEditorToolControls(runtime) {
 		runtime.editorTerrainBtn.addEventListener("click", () => {
 			if (runtime.gameState === "EDITOR_PAINTING_TERRAIN") {
 				runtime.gameState = "EDITOR_ACTIVE";
-				runtime.statusText.innerText = "Map Editor (Alpha)";
+				runtime.statusText.innerText = "Map Editor";
 				runtime.editorTerrainBtn.classList.remove("active");
 				runtime.map.getContainer().classList.remove("painting-cursor");
 				runtime.brushControls.style.display = "none";
@@ -127,8 +127,8 @@ export function createEditorToolControls(runtime) {
 			if (runtime.gameState === "EDITOR_PLACING_DIVISION") {
 				runtime.gameState = "EDITOR_ACTIVE";
 				runtime.statusText.innerText = runtime.godModeActive
-					? "GOD MODE: Map Editing Active"
-					: "Map Editor (Alpha)";
+					? "Sandbox Mode: Map Editing Active"
+					: "Map Editor";
 				runtime.editorPlaceDivisionBtn.classList.remove("active");
 				runtime.map.getContainer().classList.remove("painting-cursor");
 			} else {
@@ -187,7 +187,7 @@ export function createEditorToolControls(runtime) {
 			runtime.editorToolbox.style.display = "none";
 			runtime.setupPanel.style.display = "block";
 			runtime.setupOptions.style.display = "none";
-			runtime.resetBtn.style.display = "block";
+			if (runtime.resetBtn) runtime.resetBtn.style.display = "block";
 
 			// Clear selections
 			runtime._attackers = [];
@@ -244,9 +244,9 @@ export function createEditorToolControls(runtime) {
 			// Allocate every grid buffer through the canonical engine path. This also
 			// keeps biome and influence buffers synchronized after resolution changes.
 			runtime.initializeEngine(false);
-			runtime.statusText.innerText = "Map Editor (Alpha)";
+			runtime.statusText.innerText = "Map Editor";
 			runtime.setupPanel.style.display = "none";
-			runtime.resetBtn.style.display = "block";
+			if (runtime.resetBtn) runtime.resetBtn.style.display = "block";
 			runtime.editorUnclaimBtn.style.display = "block";
 
 			// Load real‑earth geography without establishing countries
@@ -341,14 +341,18 @@ export function createEditorToolControls(runtime) {
 			}
 
 			// Switch to Simplified View for better "blank canvas" painting feel (temporarily)
-			if (runtime.disableCountryGradientCheckbox) {
-				runtime.disableCountryGradientCheckbox.checked = true;
+			const gradCheckbox =
+				runtime.showCountryGradientCheckbox ||
+				runtime.disableCountryGradientCheckbox;
+			if (gradCheckbox) {
+				gradCheckbox.checked =
+					gradCheckbox.id !== "show-country-gradient-checkbox";
 				runtime.disableCountryGradient = true;
 			}
 
 			runtime.statusText.innerText = "Blank Canvas: Draw Terrain";
 			runtime.setupPanel.style.display = "none";
-			runtime.resetBtn.style.display = "block";
+			if (runtime.resetBtn) runtime.resetBtn.style.display = "block";
 
 			// Instantly jump to Page 3 tools so they see the terrain brush
 			runtime.updateEditorToolPage(3);

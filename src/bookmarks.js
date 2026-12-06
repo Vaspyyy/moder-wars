@@ -17,6 +17,9 @@ export const FLASHPOINTS = Object.freeze([
 			["RU", "BY"],
 			["UA", "PL", "LT", "LV", "EE"],
 		],
+		blocNames: {
+			1: "Eastern Coalition",
+		},
 		bounds: [
 			[44, 14],
 			[62, 48],
@@ -28,10 +31,13 @@ export const FLASHPOINTS = Object.freeze([
 		title: "Indo-Pacific 2026",
 		era: "April 2026",
 		blurb:
-			"China moves on Taiwan. Japan and the Philippines answer; the rest of Asia watches the tension globe.",
+			"China moves on Taiwan. Japan and the Philippines answer as regional capitals go on high alert.",
 		art: "assets/ui/bookmarks/indo-pacific-2026.webp",
 		date: { year: 2026, month: 4, day: 12 },
 		sides: [["CN"], ["TW", "JP", "PH"]],
+		blocNames: {
+			1: "Pacific Coalition",
+		},
 		bounds: [
 			[5, 98],
 			[46, 146],
@@ -82,6 +88,10 @@ export const FLASHPOINTS = Object.freeze([
 			],
 			["RU", "BY", "CN", "KP", "IR"],
 		],
+		blocNames: {
+			0: "NATO",
+			1: "Eurasian Coalition",
+		},
 		bounds: [
 			[10, -20],
 			[72, 150],

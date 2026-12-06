@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' blob:; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; worker-src 'self';">
-    <title>MW-V1.0.0</title>
+    <title>MW-V1.1.0</title>
     <link rel="stylesheet" href="styles/style.css">
 </head>
 <body>
@@ -20,8 +20,8 @@
 <span class="pdx-corner pdx-corner--bl" aria-hidden="true"></span>
 <span class="pdx-corner pdx-corner--br" aria-hidden="true"></span>
 <div class="menu-v2-header">
-<h1 class="menu-v2-title">SETTINGS</h1>
-<div class="menu-v2-author">High Command Preferences</div>
+<h1 class="menu-v2-title">Settings</h1>
+<div class="menu-v2-author">Configuration &amp; Preferences</div>
 </div>
 <div class="menu-v2-nav">
 <div class="scenario-selection-container">
@@ -45,18 +45,18 @@
 <small>How army size is calculated. Balanced uses 50% population + 50% GDP.</small>
 </div><div class="setting-group">
 <label class="check-row" style="display: flex">
-<input id="disable-invisible-buffs-checkbox" type="checkbox"/>
-<span>Disable Invisible Buffs Globally</span>
+<input checked="" id="enable-invisible-buffs-checkbox" type="checkbox"/>
+<span data-i18n="ENABLE_HIDDEN_MODIFIERS">Enable Hidden Modifiers</span>
 </label>
-<small>When enabled, hidden buffs are ignored and only visible buffs affect combat.</small>
+<small>When enabled, countries with hidden combat modifiers apply them during battles.</small>
 </div><div class="setting-group"><label class="check-row" style="display: flex">
-<input id="disable-mountains-checkbox" type="checkbox"/>
-<span data-i18n="DISABLE_MT">Disable Mountains</span>
+<input checked="" id="show-mountains-checkbox" type="checkbox"/>
+<span data-i18n="SHOW_MOUNTAINS">Show Mountains</span>
 </label></div><div class="setting-group"><label class="check-row" style="display: flex">
-<input id="disable-world-reactions-checkbox" type="checkbox"/>
-<span>Disable World Reactions</span>
+<input checked="" id="enable-world-reactions-checkbox" type="checkbox"/>
+<span data-i18n="ENABLE_WORLD_REACTIONS">Enable World Reactions</span>
 </label>
-<small>Neutral nations no longer send lend-lease, sign defensive pacts or join wars when world tension rises.</small>
+<small>Neutral nations may send lend-lease, sign defensive pacts, or join wars when world tension rises.</small>
 </div><div class="setting-group"><label class="check-row" style="display: flex">
 <input id="pause-on-news-checkbox" type="checkbox"/>
 <span>Pause on Major Headlines</span>
@@ -84,28 +84,25 @@
 </div><div class="setting-group">
 <label>Performance Presets</label>
 <div class="gap-10" style="display: flex">
-<button class="mini-btn" id="preset-low-btn">LOW PERFORMANCE</button>
-<button class="mini-btn" id="preset-default-btn">DEFAULT</button>
+<button class="mini-btn" data-i18n="PERFORMANCE_MODE" id="preset-low-btn">Performance Mode</button>
+<button class="mini-btn" id="preset-default-btn">Default</button>
 </div>
 <small class="settings-tab-eng-small">Instantly adjust all resolution, visual, and unit settings.</small>
-</div><button class="mini-btn" id="benchmark-btn">BENCHMARK</button></div>
+</div><button class="mini-btn" id="benchmark-btn">Benchmark</button></div>
 <!-- Presets Tab -->
 <!-- Visuals Tab -->
 <div class="settings-tab-pane" id="settings-tab-vis" style="display:none"><div class="setting-group"><label class="check-row" style="display: flex">
-<input id="disable-country-gradient-checkbox" type="checkbox"/>
-<span>Disable Country Gradient</span>
+<input checked="" id="show-country-gradient-checkbox" type="checkbox"/>
+<span data-i18n="SHOW_COUNTRY_GRADIENT">Show Country Gradient</span>
 </label></div><div class="setting-group"><label class="check-row" style="display: flex">
 <input checked="" id="show-warplans-checkbox" type="checkbox"/>
 <span data-i18n="SHOW_AI_OPERATIONS">Show AI Operations</span>
-</label></div><div class="setting-group"><label class="check-row" style="display: flex">
-<input id="show-army-diagnostics-checkbox" type="checkbox"/>
-<span data-i18n="SHOW_ARMY_DIAGNOSTICS">Show Army Decisions</span>
 </label></div><div class="setting-group"><label class="check-row" style="display: flex">
 <input checked="" id="show-labels-checkbox" type="checkbox"/>
 <span>Show Country Labels</span>
 </label></div><div class="setting-group"><label class="check-row" style="display: flex">
 <input checked="" id="show-admin-regions-checkbox" type="checkbox" aria-describedby="admin-regions-help"/>
-<span data-i18n="UI_SHOW_ADMIN_REGIONS">Show regions / oblasts</span>
+<span data-i18n="UI_SHOW_ADMIN_REGIONS">Show Regions / Oblasts</span>
 </label><small id="admin-regions-help" data-i18n="UI_ADMIN_REGIONS_HELP">Modern administrative borders and names appear when zoomed in on Earth maps. Separate from military control.</small></div><div class="setting-group"><label class="check-row" style="display: flex">
 <input checked="" id="show-cities-checkbox" type="checkbox"/>
 <span>Show Cities</span>
@@ -119,11 +116,11 @@
 <input id="show-alliance-checkbox" type="checkbox"/>
 <span>Alliance View</span>
 </label></div><div class="setting-group"><label class="check-row" style="display: flex">
-<input id="disable-units-visually-checkbox" type="checkbox"/>
-<span data-i18n="HIDE_UNITS">Hide Units Visually</span>
+<input checked="" id="show-units-visually-checkbox" type="checkbox"/>
+<span data-i18n="SHOW_UNITS">Show Units</span>
 </label></div><div class="setting-group"><label class="check-row" style="display: flex">
-<input id="hide-curved-labels-checkbox" type="checkbox"/>
-<span>Hide Soldier Labels</span>
+<input checked="" id="show-curved-labels-checkbox" type="checkbox"/>
+<span data-i18n="SHOW_CURVED_LABELS">Show Frontline Strength Labels</span>
 </label></div></div>
 <div class="settings-tab-pane" id="settings-tab-aud" style="display:none"><div class="setting-group">
 <label data-i18n="BG_VOLUME">Background Music Volume</label>
@@ -172,13 +169,7 @@
 <option value="de">Deutsch</option>
 <option value="pt">Português</option>
 <option value="ru">Русский</option>
-<option value="zh">中文</option>
 <option value="ja">日本語</option>
-<option value="it">Italiano</option>
-<option value="pl">Polski</option>
-<option value="uk">Українська</option>
-<option value="hi">हिन्दी</option>
-<option value="ar">العربية</option>
 </select>
 </div><div class="setting-group">
 <label class="check-row" style="display: flex">
@@ -189,10 +180,10 @@
 </div><div class="setting-group">
 <label class="check-row" style="display: flex">
 <input id="save-skip-checkbox" type="checkbox"/>
-<span>Remember preferences</span>
+<span>Remember Preferences</span>
 </label>
 </div></div>
-<button class="start-btn" id="launch-btn">Save settings</button>
+<button class="start-btn" id="launch-btn">Save Settings</button>
 </div>
 </div>
 </div>
@@ -210,7 +201,7 @@
 <div class="pdx-crest-wrap" aria-hidden="true">
 <img class="pdx-menu-crest" src="assets/ui/crest-emblem.png" alt="" width="96" height="96" decoding="async">
 </div>
-<div class="joc-classification">HIGH COMMAND // GRAND STRATEGY EDITION</div>
+<div class="joc-classification">GLOBAL CONFLICT SIMULATION</div>
 <h1 class="menu-v2-title">MODERN WARS</h1>
 <div class="pdx-header-rule" aria-hidden="true"><span></span></div>
 </div>
@@ -284,7 +275,7 @@
 <span class="scroller-card-selection"><span aria-hidden="true">✓</span><span data-i18n="UI_SCENARIO_SELECTED">Selected</span></span>
 <div class="pdx-scenario-body">
 <div class="scroller-card-name">INDO-PACIFIC 2026</div>
-<div class="scroller-card-desc">China moves on Taiwan. Japan and the Philippines answer; the rest of Asia watches the tension globe.</div>
+<div class="scroller-card-desc">China moves on Taiwan. Japan and the Philippines answer as regional capitals go on high alert.</div>
 <div class="scroller-card-credits">Flashpoint · Modern World 2026 map</div>
 </div>
 </button>
@@ -368,11 +359,11 @@
                     </div>
                     <div class="thematic-loading-body">
                         <div class="loader-spinner"></div>
-                        <h2 class="loading-status-text loading-thematic-content-h2">Acquiring Assets...</h2>
+                        <h2 class="loading-status-text loading-thematic-content-h2">Loading Scenario...</h2>
                         <div class="loading-bar-container loading-thematic-content-div-3">
                             <div class="loading-bar-fill-el loading-bar-fill"></div>
                         </div>
-                        <div class="loading-tip-text loading-tip">Syncing operational telemetry for global theater command...</div>
+                        <div class="loading-tip-text loading-tip">Loading world map and scenario data...</div>
                     </div>
                 </div>
             </div>
@@ -475,7 +466,6 @@
 </div>
 <div class="pdx-status-copy">
 <div class="joc-status-row">
-<span class="joc-status-dot" aria-hidden="true"></span>
 <span data-i18n="SELECT_P1" id="status-text">Select First Country</span>
 </div>
 <div class="hud-status-meta hud-start-hidden" id="unit-counts">
@@ -484,22 +474,14 @@
 </div>
 </div>
 <div class="status-center">
-<div id="game-date-display" class="game-date-display hud-readout hud-start-hidden">0000/00/00</div>
+<div id="game-date-display" class="game-date-display hud-readout hud-start-hidden">2026/01/01</div>
 <div id="tension-globe" class="tension-globe" role="meter" aria-label="World tension" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-level="calm" style="display:none">
 <span class="tension-globe-dial" aria-hidden="true"><img src="assets/ui/tension-globe.webp" alt="" width="23" height="32" decoding="async"></span>
 <span class="tension-globe-copy"><b id="tension-globe-value">0%</b><small id="tension-globe-level">Calm</small></span>
 </div>
-<button class="mini-btn hud-action timelapse-btn" id="timelapse-btn" type="button" title="Watch a timelapse of the last war" style="display:none"><svg aria-hidden="true" viewBox="0 0 16 16" width="12" height="12"><path d="M4 2.5 L13.5 8 L4 13.5 Z" fill="currentColor"/></svg><span>Replay war</span></button>
+<button class="mini-btn hud-action timelapse-btn" id="timelapse-btn" type="button" title="Watch a timelapse of the last war" style="display:none"><svg aria-hidden="true" viewBox="0 0 16 16" width="12" height="12"><path d="M4 2.5 L13.5 8 L4 13.5 Z" fill="currentColor"/></svg><span>Replay War</span></button>
 </div>
 <div class="status-right">
-<button class="mini-btn hud-action hud-action--compact hud-action--neutral-alt hud-minimize-action" id="minimize-status-btn" title="Minimize command bar">−</button>
-<div class="control-group hud-control-group">
-<button class="mini-btn hud-action hud-action--info" data-i18n="POLITICAL" id="view-mode-btn" data-mode="political" title="Toggle Political / Flag Map">POLITICAL</button>
-<label class="hud-toggle">
-<input class="hud-checkbox" id="alliance-view-checkbox" type="checkbox"/>
-<span>ALLIANCE</span>
-</label>
-</div>
 <div class="control-group hud-control-group simulation-controls">
 
 
@@ -520,7 +502,9 @@
 
 </div>
 
-<details class="hud-menu" id="hud-menu"><summary>COMMAND</summary><div class="hud-menu-content"><strong class="hud-menu-heading">Operations</strong><button class="start-btn hud-action hud-action--warning hud-action--wide hud-start-hidden" id="quick-restart-btn" title="QUICK RESTART: Instantly reset borders and war state to scenario start (no loading screen)">QUICK RESTART</button><button class="mini-btn hud-action hud-action--danger hud-reload-action hud-start-hidden" id="restart-scenario-btn" title="FULL RELOAD: Reload the entire scenario from disk (shows loading screen)">Reload scenario</button><button class="mini-btn hud-action hud-start-hidden" id="reset-btn" title="Reset Simulation">RESET</button><strong class="hud-menu-heading">Command Tools</strong><button class="mini-btn hud-action hud-action--god hud-start-hidden" id="god-mode-btn">God mode</button><button class="mini-btn hud-action hud-action--danger hud-start-hidden" id="god-bomb-btn">GOD BOMB: OFF</button><button class="mini-btn hud-action hud-action--success hud-start-hidden" data-i18n="DIPLOMACY" id="force-peace-btn">DIPLOMACY</button><strong class="hud-menu-heading">System</strong><button class="mini-btn hud-action" id="chronicle-btn" type="button" title="Every war of this campaign, with timelapse replays">Chronicle</button><button class="mini-btn hud-action hud-action--icon" id="ingame-settings-btn" title="Open Settings">Settings</button><button class="mini-btn hud-action hud-action--icon" id="mute-btn" title="Toggle Mute">Sound: on</button><button class="mini-btn hud-action hud-action--neutral-alt" id="leaderboard-btn" title="Open Global Leaderboard">Leaderboard</button><button class="mini-btn hud-action hud-action--neutral" id="main-menu-btn" title="Return to Main Menu">Main menu</button><button class="mini-btn hud-action" id="help-btn" type="button">How to play</button><button class="mini-btn hud-action" id="fullscreen-btn" type="button">Fullscreen</button></div></details></div>
+<details class="hud-menu" id="hud-menu"><summary>COMMAND</summary><div class="hud-menu-content"><strong class="hud-menu-heading">Operations</strong><button class="start-btn hud-action hud-action--warning hud-action--wide hud-start-hidden" id="quick-restart-btn" title="Instantly reset borders and war state to scenario start">Restart War</button><button class="mini-btn hud-action hud-action--danger hud-reload-action hud-start-hidden" id="restart-scenario-btn" title="Reload the entire scenario from disk">Reload Scenario</button><strong class="hud-menu-heading">Command Tools</strong><button class="mini-btn hud-action hud-action--god hud-start-hidden" id="god-mode-btn">Sandbox Mode</button><button class="mini-btn hud-action hud-action--danger hud-start-hidden" id="god-bomb-btn">AIRSTRIKE: OFF</button><button class="mini-btn hud-action hud-action--success hud-start-hidden" data-i18n="DIPLOMACY" id="force-peace-btn">Diplomacy</button><strong class="hud-menu-heading">System</strong><button class="mini-btn hud-action" id="chronicle-btn" type="button" title="Every war of this campaign, with timelapse replays">Chronicle</button><button class="mini-btn hud-action" id="news-archive-btn" type="button" title="View front-page dispatches and telegraph wires">Dispatches</button><button class="mini-btn hud-action hud-action--icon" id="ingame-settings-btn" title="Open Settings">Settings</button><button class="mini-btn hud-action hud-action--icon" id="mute-btn" title="Toggle Mute">Sound: On</button><button class="mini-btn hud-action hud-action--neutral-alt" id="leaderboard-btn" title="Open Global Leaderboard">Leaderboard</button><button class="mini-btn hud-action hud-action--neutral" id="main-menu-btn" title="Return to Main Menu">Main Menu</button><button class="mini-btn hud-action" id="help-btn" type="button">How to Play</button><button class="mini-btn hud-action" id="fullscreen-btn" type="button">Fullscreen</button></div></details>
+<button class="mini-btn hud-action hud-action--compact hud-action--neutral-alt hud-minimize-action" id="minimize-status-btn" type="button" aria-label="Minimize command bar" aria-expanded="true" title="Minimize command bar"><svg class="hud-minimize-chevron" aria-hidden="true" viewBox="0 0 16 16" width="14" height="14"><path d="M4 10l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+</div>
 </div>
 
         <section
@@ -663,9 +647,9 @@
                                         <input
                                             id="time-year-input"
                                             type="number"
-                                            placeholder="1936"
+                                            placeholder="2026"
                                             aria-label="Starting year"
-                                            title="Starting year controls historical missile availability."
+                                            title="Starting year for the campaign calendar."
                                         >
                                         <span>/</span>
                                         <input
@@ -693,17 +677,17 @@
                         <details id="advanced-rules-capture" class="experiment-detail-group">
                             <summary data-i18n="EXPERIMENT_RULES_CAPTURE">Rules &amp; Capture</summary>
                             <div class="experiment-detail-content experiment-check-grid">
-                                <label class="experiment-check experiment-check--wide" title="Disable long-range missile and bomb attacks.">
-                                    <input type="checkbox" id="disable-bombs-checkbox">
-                                    <span data-i18n="DISABLE_MISSILES">Disable Long-Range Missiles</span>
+                                <label class="experiment-check experiment-check--wide" title="Allow long-range missile and air strikes during war.">
+                                    <input type="checkbox" id="enable-bombs-checkbox" checked>
+                                    <span data-i18n="ENABLE_MISSILES">Enable Missiles &amp; Strikes</span>
                                 </label>
-                                <label class="experiment-check" title="Ignore mountain movement penalties and mountain darkening.">
-                                    <input type="checkbox" id="setup-disable-mountains-checkbox">
-                                    <span data-i18n="DISABLE_MT">Disable Mountains</span>
+                                <label class="experiment-check" title="Show mountain terrain darkening and movement penalties.">
+                                    <input type="checkbox" id="setup-show-mountains-checkbox" checked>
+                                    <span data-i18n="SHOW_MOUNTAINS">Show Mountains</span>
                                 </label>
-                                <label class="experiment-check" title="Prevent overlords from automatically calling vassals into the war.">
-                                    <input type="checkbox" id="disable-puppets-checkbox" checked>
-                                    <span data-i18n="DISABLE_PUPPETS">Disable Puppets</span>
+                                <label class="experiment-check" title="Automatically call puppet states into wars alongside their overlord.">
+                                    <input type="checkbox" id="enable-puppets-checkbox">
+                                    <span data-i18n="ENABLE_PUPPETS">Enable Puppet States</span>
                                 </label>
                                 <label
                                     class="experiment-check experiment-check--wide experiment-check--capture"
@@ -742,22 +726,34 @@
             <span class="pdx-corner pdx-corner--br" aria-hidden="true"></span>
             <header class="war-desk-header hud-panel-header">
                 <div>
-
-                    <strong id="war-desk-title" >War Overview</strong>
+                    <strong id="war-desk-title">War Overview</strong>
                 </div>
-                <button
-                    id="war-desk-toggle-btn"
-                    class="mini-btn hud-action hud-action--compact"
-                    type="button"
-                    aria-expanded="true"
-                    aria-controls="war-desk-body"
-                    title="Collapse War Desk"
-                >
-                    −
-                </button>
+                <div class="war-desk-header-actions">
+                    <button
+                        id="war-desk-filter-btn"
+                        class="mini-btn war-desk-filter-btn"
+                        type="button"
+                        aria-pressed="false"
+                        title="Showing all belligerents (click for major)"
+                    >
+                        All
+                    </button>
+                    <button
+                        id="war-desk-toggle-btn"
+                        class="mini-btn hud-action hud-action--compact"
+                        type="button"
+                        aria-expanded="true"
+                        aria-controls="war-desk-body"
+                        aria-label="Collapse War Desk"
+                        title="Collapse War Desk"
+                    >
+                        −
+                    </button>
+                </div>
             </header>
 
             <div id="war-desk-body" class="war-desk-body">
+                <div id="war-desk-summary" class="war-desk-summary" hidden></div>
                 <section
                     id="war-desk-overview-panel"
                     class="war-desk-panel active"
@@ -779,13 +775,20 @@
                     <span class="battle-inspector-kicker">LIVE ENGAGEMENT</span>
                     <span id="battle-inspector-location" class="battle-inspector-location">FRONTLINE SECTOR</span>
                 </div>
-                <button id="battle-inspector-close-btn" class="mini-btn battle-inspector-close" type="button" title="Close Battle Inspector">&times;</button>
+                <button id="battle-inspector-close-btn" class="mini-btn battle-inspector-close hud-close-btn" type="button" aria-label="Close Battle Inspector" title="Close Battle Inspector">&times;</button>
             </div>
             <div id="battle-inspector-modifiers" class="battle-inspector-modifiers"></div>
             <div id="battle-inspector-body" class="battle-inspector-body"></div>
         </aside>
 
         <div id="newspaper-stack" class="newspaper-stack" aria-live="polite"></div>
+
+        <div id="treaty-alert" class="treaty-alert hud-surface hud-surface--strong hud-start-hidden" role="status" aria-live="polite">
+            <div class="treaty-content">
+                <div id="treaty-msg">Peace Proposal Offered</div>
+                <div id="treaty-status" class="hud-event-status">Negotiating...</div>
+            </div>
+        </div>
 
         <div id="casualty-panel" class="casualty-panel hud-surface hud-start-hidden">
             <div class="casualty-title">CASUALTIES &amp; MANPOWER</div>
@@ -795,13 +798,6 @@
 
 
         <div id="stats-panel" class="stats-panel hud-surface hud-surface--report hud-surface--interactive hud-start-hidden">
-            <div id="treaty-alert" class="treaty-alert hud-start-hidden">
-                <div class="treaty-content">
-                    <div id="treaty-msg">Peace Proposal Offered</div>
-                    <div id="treaty-status" class="hud-event-status">Negotiating...</div>
-                </div>
-            </div>
-
             <div class="stats-header hud-panel-header">
                 <span>COMBAT OPERATIONS REPORT</span>
                 <button id="minimize-stats-btn" class="mini-btn hud-action hud-action--compact hud-action--neutral">−</button>
@@ -818,38 +814,49 @@
             <div class="coordinates-display hud-surface hud-surface--soft hud-readout" id="coords">0.0000, 0.0000</div>
         </div>
 
+        <div id="map-hover-tooltip" class="map-hover-tooltip" role="tooltip" hidden></div>
+
         <nav id="map-mode-dock" class="map-mode-dock hud-surface hud-surface--strong hud-surface--interactive" aria-label="Map Modes &amp; Atmosphere">
+            <div class="map-mode-group map-mode-group--overlays" role="group" aria-label="Map Overlays">
+                <button class="mini-btn hud-action hud-action--info map-mode-overlay-btn" id="view-mode-btn" data-mode="political" aria-pressed="false" type="button" title="Toggle Flag Map Overlay">FLAG MAP</button>
+                <label class="map-mode-toggle-chip" title="Overlay alliance colors &amp; flags">
+                    <input class="hud-checkbox" id="alliance-view-checkbox" type="checkbox"/>
+                    <span>ALLIANCE</span>
+                </label>
+            </div>
+            <span class="map-mode-divider" aria-hidden="true"></span>
             <div class="map-mode-group" role="group" aria-label="Map Modes">
                 <button type="button" class="map-mode-btn is-active" data-map-mode="0" aria-pressed="true" title="Political Map (1)">
-                    <span class="map-mode-key">1</span>
-                    <span class="map-mode-label">POL</span>
+                    <span class="map-mode-head"><span class="map-mode-key">1</span><svg class="map-mode-svg" aria-hidden="true" viewBox="0 0 16 16" width="12" height="12"><path d="M2 3h5l1 2h6v8H8l-1-2H2V3z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></span>
+                    <span class="map-mode-label">POLITICAL</span>
                 </button>
                 <button type="button" class="map-mode-btn" data-map-mode="1" aria-pressed="false" title="Terrain &amp; Elevation (2)">
-                    <span class="map-mode-key">2</span>
-                    <span class="map-mode-label">TER</span>
+                    <span class="map-mode-head"><span class="map-mode-key">2</span><svg class="map-mode-svg" aria-hidden="true" viewBox="0 0 16 16" width="12" height="12"><path d="M1.5 13L6 5.5l3 4.5 2-2.5L14.5 13h-13z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></span>
+                    <span class="map-mode-label">TERRAIN</span>
                 </button>
                 <button type="button" class="map-mode-btn" data-map-mode="2" aria-pressed="false" title="Supply &amp; Logistics Heatmap (3)">
-                    <span class="map-mode-key">3</span>
-                    <span class="map-mode-label">SUP</span>
+                    <span class="map-mode-head"><span class="map-mode-key">3</span><svg class="map-mode-svg" aria-hidden="true" viewBox="0 0 16 16" width="12" height="12"><path d="M3 5l5-2.5L13 5v6l-5 2.5L3 11V5zm0 0l5 2.5L13 5m-5 2.5V13.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg></span>
+                    <span class="map-mode-label">SUPPLY</span>
                 </button>
                 <button type="button" class="map-mode-btn" data-map-mode="3" aria-pressed="false" title="Casualty Heatmap (4)">
-                    <span class="map-mode-key">4</span>
-                    <span class="map-mode-label">CAS</span>
+                    <span class="map-mode-head"><span class="map-mode-key">4</span><svg class="map-mode-svg" aria-hidden="true" viewBox="0 0 16 16" width="12" height="12"><path d="M8 2.5v11M2.5 8h11M5 5l6 6M11 5l-6 6" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg></span>
+                    <span class="map-mode-label">CASUALTIES</span>
                 </button>
                 <button type="button" class="map-mode-btn" data-map-mode="4" aria-pressed="false" title="Diplomacy &amp; Factions (5)">
-                    <span class="map-mode-key">5</span>
-                    <span class="map-mode-label">DIP</span>
+                    <span class="map-mode-head"><span class="map-mode-key">5</span><svg class="map-mode-svg" aria-hidden="true" viewBox="0 0 16 16" width="12" height="12"><circle cx="5.2" cy="6" r="2.2" fill="none" stroke="currentColor" stroke-width="1.35"/><circle cx="10.8" cy="6" r="2.2" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M2 13c.4-2 1.8-3 3.2-3s2.8 1 3.2 3M7.6 13c.4-2 1.8-3 3.2-3s2.8 1 3.2 3" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg></span>
+                    <span class="map-mode-label">DIPLOMACY</span>
                 </button>
             </div>
             <span class="map-mode-divider" aria-hidden="true"></span>
             <div class="map-mode-group" role="group" aria-label="Atmosphere">
-                <button type="button" id="toggle-weather-btn" class="map-mode-btn map-mode-btn--atmo is-active" aria-pressed="true" title="Toggle Seasonal Weather &amp; Cloud Shadows">
-                    <span class="map-mode-icon" aria-hidden="true">&#9729;</span>
-                    <span class="map-mode-label">WTH</span>
+                <button type="button" id="toggle-weather-btn" class="map-mode-btn map-mode-btn--atmo is-active" aria-pressed="true" title="Toggle Weather &amp; Clouds (W)">
+                    <span class="map-mode-head"><span class="map-mode-key">W</span><svg class="map-mode-svg" aria-hidden="true" viewBox="0 0 16 16" width="12" height="12"><path d="M4.5 12h7.2a2.6 2.6 0 0 0 .3-5.18A3.6 3.6 0 0 0 5 5.8a2.8 2.8 0 0 0-.5 6.2z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg></span>
+                    <span class="map-mode-label">CLOUDS</span>
                 </button>
-                <button type="button" id="toggle-daynight-btn" class="map-mode-btn map-mode-btn--atmo" aria-pressed="false" title="Toggle Day / Night Cycle &amp; City Lights">
-                    <span class="map-mode-icon" aria-hidden="true">&#9790;</span>
-                    <span class="map-mode-label">DAY</span>
+                <button type="button" id="toggle-daynight-btn" class="map-mode-btn map-mode-btn--atmo" aria-pressed="false" title="Toggle Day / Night Cycle &amp; City Lights (N)">
+                    <span class="map-mode-head"><span class="map-mode-key">N</span><svg class="map-mode-svg map-mode-svg--sun" aria-hidden="true" viewBox="0 0 16 16" width="12" height="12"><circle cx="8" cy="8" r="2.6" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M12.2 3.8l-1.1 1.1M4.9 11.1l-1.1 1.1" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg><svg class="map-mode-svg map-mode-svg--moon" aria-hidden="true" viewBox="0 0 16 16" width="12" height="12"><path d="M11.8 10.6A4.8 4.8 0 0 1 6.4 3.2a4.8 4.8 0 1 0 5.4 7.4z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg></span>
+                    <span class="map-mode-label map-mode-label--day">DAY</span>
+                    <span class="map-mode-label map-mode-label--night">NIGHT</span>
                 </button>
             </div>
         </nav>
@@ -988,10 +995,9 @@
                                 <button id="choice-modern-day" class="era-card era-card-primary">
                                     <div class="pdx-scenario-art">
                                         <img src="assets/ui/scenario-modern-2026.webp" alt="" width="800" height="450" decoding="async">
-                                        <span class="pdx-scenario-era">LIVE WORLD</span>
+                                        <span class="pdx-scenario-era">2026</span>
                                     </div>
                                     <div class="era-card-header">
-                                        <span class="era-chip era-chip-hot">LIVE WORLD</span>
                                         <span class="era-icon">
                                             <svg viewBox="0 0 24 24" aria-hidden="true">
                                                 <path d="M4 9h16v9H4V9zm2-4h4v3H6V5zm6 0h4v3h-4V5z" fill="currentColor"/>
@@ -1056,14 +1062,11 @@
     <!-- Credits Modal -->
     <div id="credits-modal" class="settings-overlay" style="display:none">
         <div class="settings-content credits-modal-div">
-            <h3 class="settings-title">Intel Assets & Credits</h3>
-            <div class="setting-group credits-modal-div-2">
-                <label>Logo & Thumbnail Design</label>
-                <div class="credit-name">Merry raisan bran cereal box</div>
-            </div>
+            <h3 class="settings-title">Map Data &amp; Credits</h3>
             <div class="setting-group credit-group">
-                <label>Thumbnail Editing</label>
-                <div class="credit-name">orange</div>
+                <label>Geographic &amp; Reference Data</label>
+                <div class="credit-name"><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">&copy; OpenStreetMap contributors</a> &middot; <a href="https://docs.overturemaps.org/guides/divisions/" target="_blank" rel="noopener noreferrer">Overture Maps</a></div>
+                <div class="credit-name">Natural Earth &middot; <a href="https://deepstatemap.live/" target="_blank" rel="noopener noreferrer">DeepStateMap.live</a></div>
             </div>
             <div class="setting-group credit-group">
                 <label>Soundtrack</label>
@@ -1071,7 +1074,7 @@
             </div>
             <div class="setting-group credit-group">
                 <label>Label Engine</label>
-                <div class="credit-name">certaincoin (HOI4 Style Curved Labels)</div>
+                <div class="credit-name">certaincoin (Curved Country Labels)</div>
             </div>
             <div class="setting-group">
                 <label>Development</label>
@@ -1103,10 +1106,11 @@
                         <h2 class="selection-title">LEADERBOARD</h2>
                     </div>
                     <div class="leaderboard-header leaderboard-overlay-div">
+                        <span class="leaderboard-col-rank">#</span>
+                        <span class="leaderboard-col-flag" aria-hidden="true"></span>
                         <span class="leaderboard-overlay-span">Country</span>
-                        <span class="leaderboard-overlay-span-2">Tiles</span>
-                        <span class="leaderboard-overlay-span-2">Units</span>
-                        <span class="leaderboard-overlay-span-3">#</span>
+                        <span class="leaderboard-overlay-span-2">Area / Share %</span>
+                        <span class="leaderboard-overlay-span-3">Units</span>
                     </div>
                     <div id="leaderboard-list" class="scenario-scroller-v2 leaderboard-list">
                         <!-- rows injected by JS -->
@@ -1295,9 +1299,9 @@
     <!-- No Nations Detection Modal -->
     <div id="no-nations-modal" class="settings-overlay" style="display:none">
         <div class="settings-content no-nations-modal-div">
-            <h2 class="settings-title">UNINHABITED WORLD</h2>
+            <h2 class="settings-title">NO COUNTRIES DETECTED</h2>
             <p class="no-nations-modal-p">
-                Satellite analysis indicates this scenario contains no established nations. Would you like to procedurally generate a new geopolitical landscape?
+                No countries were detected on this map. Generate random nations?
             </p>
             <div class="setting-group">
                 <label>Number of Nations to Spawn</label>
@@ -1305,8 +1309,8 @@
                 <small>Nations will expand until they cover all available land.</small>
             </div>
             <div class="column-10" style="display: flex">
-                <button id="confirm-random-gen-btn" class="start-btn">Generate Civilization</button>
-                <button id="skip-random-gen-btn" class="start-btn">Continue Nationless</button>
+                <button id="confirm-random-gen-btn" class="start-btn">Generate Nations</button>
+                <button id="skip-random-gen-btn" class="start-btn">Continue Empty Map</button>
             </div>
         </div>
     </div>
