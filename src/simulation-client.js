@@ -100,20 +100,23 @@ function buildWasmInitPayload(runtime, continuity = null) {
 
 	const hostilityMatrix = [];
 	const sideCount = runtime.sides.length;
-	for (let a = 0; a < sideCount; a++) {
-		for (let b = a + 1; b < sideCount; b++) {
-			const hostile =
-				typeof runtime.areSidesHostile === "function"
-					? Boolean(runtime.areSidesHostile(a, b))
-					: true;
-			hostilityMatrix.push([a, b, hostile]);
+	if (countries.length > 0) {
+		for (let a = 0; a < sideCount; a++) {
+			for (let b = a + 1; b < sideCount; b++) {
+				const hostile =
+					typeof runtime.areSidesHostile === "function"
+						? Boolean(runtime.areSidesHostile(a, b))
+						: true;
+				hostilityMatrix.push([a, b, hostile]);
+			}
 		}
 	}
 
 	const cities = [];
-	const srcCities = runtime.activeTheaterCities?.length
-		? runtime.activeTheaterCities
-		: runtime.cities || [];
+	const srcCities =
+		!runtime.liveWorldEnabled && runtime.activeTheaterCities?.length
+			? runtime.activeTheaterCities
+			: runtime.cities || [];
 	for (const city of srcCities) {
 		const cell = runtime.getGridIndex?.(city.lat, city.lng) ?? -1;
 		if (cell < 0 || cell >= len) continue;

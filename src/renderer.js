@@ -1050,7 +1050,9 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 			// Upload instanced cities, battles, explosions
 			const zoom = this._map.getZoom();
 			const cityList =
-				isWar && activeTheaterCities?.length ? activeTheaterCities : cities;
+				!this._liveWorld?.enabled && isWar && activeTheaterCities?.length
+					? activeTheaterCities
+					: cities;
 			let battlesBuf = usingWasmBuffers ? this._wasmBattles : null;
 			if (!battlesBuf && activeBattles?.length && !replay) {
 				battlesBuf = new Float32Array(activeBattles.length * 4);
@@ -1300,6 +1302,7 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 				height,
 				isWar,
 				occupiedBoxes,
+				Boolean(this._liveWorld?.enabled),
 			);
 		}
 
@@ -1991,9 +1994,12 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 		height,
 		isWar,
 		occupiedBoxes = [],
+		showAllCities = false,
 	) => {
 		const list =
-			isWar && activeTheaterCities?.length ? activeTheaterCities : cities;
+			!showAllCities && isWar && activeTheaterCities?.length
+				? activeTheaterCities
+				: cities;
 		const displayFont = getMapFontFamily("display");
 		const uiFont = getMapFontFamily("ui");
 		const seenNames = new Set();

@@ -162,11 +162,30 @@ function shortTagForSide(countries) {
 	const first = countries[0];
 	const code = isoOf(first);
 	if (code) return countries.length > 1 ? `${code}+` : code;
-	const clean = String(first?.name || "?")
-		.replace(/[^A-Za-z]/g, "")
-		.slice(0, 3)
-		.toUpperCase();
-	return countries.length > 1 ? `${clean}+` : clean || "?";
+	const rawName = String(first?.name || "?")
+		.replace(/\([^)]*\)/g, "")
+		.trim();
+	const words = rawName
+		.split(/[\s-]+/)
+		.map((w) => w.replace(/[^A-Za-z]/g, ""))
+		.filter(
+			(w) => w && !["of", "the", "and", "de", "la"].includes(w.toLowerCase()),
+		);
+	let tag = "";
+	if (words.length >= 3) {
+		tag = words
+			.slice(0, 3)
+			.map((w) => w[0])
+			.join("")
+			.toUpperCase();
+	} else if (words.length === 2) {
+		tag = `${words[0][0]}${words[1].slice(0, 2)}`.toUpperCase();
+	} else {
+		tag = (words[0] || rawName.replace(/[^A-Za-z]/g, ""))
+			.slice(0, 3)
+			.toUpperCase();
+	}
+	return countries.length > 1 ? `${tag}+` : tag || "?";
 }
 
 /**
@@ -241,20 +260,23 @@ export function createLiveWorld(runtime, hooks = {}) {
 	/** Estimate realistic standing + mobilizable manpower for a nation entering a war. */
 	function estimateStandingManpower(countryId) {
 		const meta = metaOf(countryId);
-		if (!meta) return 30_000;
+		if (!meta) return 22_000;
 		const pop = Math.max(50_000, Number(meta.pop || meta.basePop || 0));
+		const popCap = Math.max(20_000, pop * 0.0085);
 		try {
 			const profile = getCountryForceProfile(meta, currentScenarioIsoDate());
 			const active = Number(profile?.activePersonnel || 0);
 			const reserve = Number(profile?.reservePersonnel || 0);
 			if (active > 0) {
-				const total = active + reserve * 0.35 + pop * 0.012;
-				return Math.round(clamp(total, 12_000, 4_500_000));
+				const raw = active * 0.85 + reserve * 0.18 + pop * 0.003;
+				return Math.round(
+					clamp(Math.min(raw, popCap * 1.4), 10_000, 1_400_000),
+				);
 			}
 		} catch (_err) {
 			// Fall back to population-scaled force size
 		}
-		return Math.round(clamp(pop * 0.018, 12_000, 3_200_000));
+		return Math.round(clamp(pop * 0.007, 10_000, 1_100_000));
 	}
 
 	/** Compute active combatant country IDs across all registered wars & runtime.sides. */
@@ -1055,11 +1077,13 @@ export function createLiveWorld(runtime, hooks = {}) {
 		crises.push(crisis);
 		lastCrisisSpawnDay = dayCount;
 		refreshGarrisonTargets();
-		hooks.onBumpTension?.(1.2);
+		hooks.onBumpTension?.(0.6);
 		if (announce) {
 			hooks.onPublishNews?.({
 				kind: "crisis",
 				major: false,
+				lat: crisis.borderLat,
+				lng: crisis.borderLng,
 				headline: `Tensions rise between ${crisis.aggressorName} and ${crisis.targetName}`,
 				subhead: crisis.reason,
 			});
@@ -1100,11 +1124,13 @@ export function createLiveWorld(runtime, hooks = {}) {
 			reason: "Diplomatic de-escalation",
 		});
 		refreshGarrisonTargets();
-		hooks.onBumpTension?.(-2.5);
+		hooks.onBumpTension?.(-2.0);
 		if (announce) {
 			hooks.onPublishNews?.({
 				kind: "diplomacy",
 				major: false,
+				lat: crisis.borderLat,
+				lng: crisis.borderLng,
 				headline: `${crisis.aggressorName} and ${crisis.targetName} pull back from border`,
 				subhead: "Envoys agree to a cooling-off period after emergency talks.",
 			});
@@ -1162,18 +1188,22 @@ export function createLiveWorld(runtime, hooks = {}) {
 				crisis.lastStage = nextStage;
 				targetsDirty = true;
 				if (nextStage === "BUILDUP") {
-					hooks.onBumpTension?.(2.0);
+					hooks.onBumpTension?.(1.0);
 					hooks.onPublishNews?.({
 						kind: "crisis",
 						major: false,
+						lat: crisis.borderLat,
+						lng: crisis.borderLng,
 						headline: `${crisis.aggressorName} masses forces along ${crisis.targetName} border`,
 						subhead: `${crisis.reason}. Neighboring garrisons move to high readiness.`,
 					});
 				} else if (nextStage === "ULTIMATUM") {
-					hooks.onBumpTension?.(3.0);
+					hooks.onBumpTension?.(1.4);
 					hooks.onPublishNews?.({
 						kind: "crisis",
 						major: false,
+						lat: crisis.borderLat,
+						lng: crisis.borderLng,
 						headline: `Ultimatum issued on the ${crisis.aggressorName}–${crisis.targetName} frontier`,
 						subhead:
 							"Diplomatic channels narrow as divisions occupy staging areas.",

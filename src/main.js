@@ -1500,6 +1500,7 @@ const newspaper = createNewspaper(document, {
 	pauseSimulation: () => {
 		if (!isPaused) togglePause();
 	},
+	onPan: (lat, lng) => panToLatLng(lat, lng, 4.8),
 });
 
 const countryName = (id) => countryMetadata?.[id - 1]?.name || `Country ${id}`;
@@ -1539,11 +1540,63 @@ export const liveWorldEnabled = true;
 const peaceTimeDayDurationMs = 850;
 let _sparkWarDrawerOpen = false;
 let _suppressOpeningCrisis = false;
+/** War ID currently drilled into full War Overview; `null` keeps compact World Affairs open. */
+let _warDetailsOpenId = null;
+/** In-flight silent background WASM warmup promise so the first war never shows a loading screen. */
+let _wasmWarmupPromise = null;
 /** @type {Array<Array<any>> | null} */
 let _pendingConcurrentDraft = null;
 let _pendingConcurrentActiveSlot = 0;
 let _liveHudLastSig = "";
 let _lastWarAffairsRenderMs = 0;
+
+function formatCompactForce(value) {
+	const n = Math.max(0, Math.round(Number(value) || 0));
+	if (n >= 999_500) {
+		const m = n / 1_000_000;
+		return `${m >= 10 ? m.toFixed(1) : m.toFixed(2)}M`;
+	}
+	if (n >= 1_000) {
+		const k = n / 1_000;
+		return `${k >= 100 ? Math.round(k) : k.toFixed(1)}K`;
+	}
+	return String(n);
+}
+
+function formatWarDurationDays(days) {
+	const d = Math.max(1, Math.round(days || 1));
+	const months = Math.floor(d / 30);
+	const rem = d % 30;
+	if (months > 0 && rem > 0) return `${months}m ${rem}d`;
+	if (months > 0) return `${months}m`;
+	return `Day ${d}`;
+}
+
+/** Silently pre-warm the resident persistent WASM worker in peacetime with zero loading overlay. */
+async function ensurePersistentWasmReady() {
+	if (simulationClient.active) return true;
+	if (_wasmWarmupPromise) return _wasmWarmupPromise;
+	_wasmWarmupPromise = (async () => {
+		try {
+			if (!worldControlMap?.length || !(gridWidth > 0) || !(gridHeight > 0)) {
+				return false;
+			}
+			ensureSideInfluenceMaps();
+			await simulationClient.start();
+			if (!isCustomTerrain) {
+				simulationClient.preloadPeaceGeodata?.();
+			}
+			simulationClient.syncControls();
+			return simulationClient.active;
+		} catch (err) {
+			console.warn("Background WASM warmup deferred:", err);
+			return false;
+		} finally {
+			_wasmWarmupPromise = null;
+		}
+	})();
+	return _wasmWarmupPromise;
+}
 
 const liveWorld = createLiveWorld(applicationRuntime, {
 	onSparkWar: (crisis) => {
@@ -1649,80 +1702,87 @@ function ensureWarOverviewSideEntry(sideIdx) {
 	}
 }
 
-function launchConcurrentWar(countriesA, countriesB, opts = {}) {
-	const listA = (countriesA || []).filter((c) => c?.id > 0);
-	const listB = (countriesB || []).filter((c) => c?.id > 0);
-	if (!listA.length || !listB.length) return false;
-	const slots = liveWorld.allocateWarSides(2);
-	if (!slots) return false;
-	const [sA, sB] = slots;
+async function launchLiveWarInPlace(sideCountryLists, opts = {}) {
+	const cleanedLists = (sideCountryLists || [])
+		.map((list) => (list || []).filter((c) => c?.id > 0))
+		.filter((list) => list.length > 0);
+	if (cleanedLists.length < 2) return false;
 
-	ensureSideSlotReady(sA);
-	ensureSideSlotReady(sB);
+	const ready = await ensurePersistentWasmReady();
+	if (!ready) return false;
+
+	const slots = liveWorld.allocateWarSides(cleanedLists.length);
+	if (!slots || slots.length < cleanedLists.length) return false;
+
 	ensureSideInfluenceMaps();
-	sides[sA] = [];
-	sides[sB] = [];
+	for (const s of slots) {
+		ensureSideSlotReady(s);
+		sides[s] = [];
+	}
+	for (let i = 0; i < slots.length; i++) {
+		for (let j = i + 1; j < slots.length; j++) {
+			simulationClient.setHostile(slots[i], slots[j], true);
+		}
+	}
 
-	simulationClient.setHostile(sA, sB, true);
-	let joinedA = 0;
-	let joinedB = 0;
 	const initialList = [];
-	for (const c of listA) {
-		const ok = simulationClient.joinWar(
-			c.id,
-			sA,
-			liveWorld.estimateStandingManpower(c.id),
-		);
-		if (ok) {
-			joinedA++;
-			initialList.push({ id: c.id, name: c.name, sideIndex: sA });
+	let populatedSides = 0;
+	for (let i = 0; i < cleanedLists.length; i++) {
+		const s = slots[i];
+		let joinedOnSide = 0;
+		for (const c of cleanedLists[i]) {
+			const ok = simulationClient.joinWar(
+				c.id,
+				s,
+				liveWorld.estimateStandingManpower(c.id),
+			);
+			if (ok) {
+				joinedOnSide++;
+				initialList.push({
+					id: c.id,
+					name: c.name || countryName(c.id),
+					sideIndex: s,
+				});
+			}
 		}
+		if (joinedOnSide > 0) populatedSides++;
 	}
-	for (const c of listB) {
-		const ok = simulationClient.joinWar(
-			c.id,
-			sB,
-			liveWorld.estimateStandingManpower(c.id),
-		);
-		if (ok) {
-			joinedB++;
-			initialList.push({ id: c.id, name: c.name, sideIndex: sB });
-		}
-	}
-	if (!joinedA || !joinedB) {
-		const failMask = (1 << sA) | (1 << sB);
+	if (populatedSides < 2) {
+		let failMask = 0;
+		for (const s of slots) failMask |= 1 << s;
 		simulationClient.settleWarSides(failMask, 2, -1);
 		return false;
 	}
 
 	const wasPeace = gameState !== "SIMULATING";
 	gameState = "SIMULATING";
+	isPaused = false;
 	newsWarActive = true;
 	document.body.classList.add("conflict-active");
-	ensureWarOverviewSideEntry(sA);
-	ensureWarOverviewSideEntry(sB);
+	for (const s of slots) {
+		ensureWarOverviewSideEntry(s);
+	}
 
 	const bInfo =
 		opts.borderLat != null && opts.borderLng != null
 			? { lat: opts.borderLat, lng: opts.borderLng }
-			: liveWorld.getBorderInfo(listA[0].id, listB[0].id);
+			: liveWorld.getBorderInfo(cleanedLists[0][0].id, cleanedLists[1][0].id);
 
 	const war = liveWorld.registerWar({
-		sideIndices: [sA, sB],
+		sideIndices: slots,
+		flashpointId: opts.flashpointId || null,
 		isAutonomous: Boolean(opts.isAutonomous),
 		startDate: formatGameDate(),
 		startTick: _simTickCount,
-		colorA: sideColors[sA],
-		colorB: sideColors[sB],
+		colorA: sideColors[slots[0]],
+		colorB: sideColors[slots[1]],
 		initialCombatants: initialList,
 		borderLat: bInfo?.lat ?? null,
 		borderLng: bInfo?.lng ?? null,
 	});
 
-	activeTheaterCities = (cities || []).filter((c) => {
-		const idx = getGridIndex(c.lat, c.lng);
-		return idx !== -1 && landMask[idx] === 2;
-	});
+	// Keep every world city visible instead of hiding peaceful nations' cities.
+	activeTheaterCities = cities || [];
 
 	if (wasPeace) {
 		geopolitics.onWarStart();
@@ -1731,7 +1791,7 @@ function launchConcurrentWar(countriesA, countriesB, opts = {}) {
 		if (gameDateDisplay && gameTimeEnabled)
 			gameDateDisplay.style.display = "block";
 	} else {
-		geopolitics.bump(6);
+		geopolitics.bump(2.8);
 	}
 
 	const released = releaseDemilitarizedZones(
@@ -1744,56 +1804,55 @@ function launchConcurrentWar(countriesA, countriesB, opts = {}) {
 	dmzTreaties = released.kept;
 	if (released.cleared) influenceLayer?.invalidate?.(RENDER_LAYERS.ALL);
 
-	const descA = getSideDisplayDescriptor(sA, sides[sA]);
-	const descB = getSideDisplayDescriptor(sB, sides[sB]);
+	const descA = getSideDisplayDescriptor(slots[0], sides[slots[0]]);
+	const descB = getSideDisplayDescriptor(slots[1], sides[slots[1]]);
+	const headline =
+		slots.length === 2
+			? `${descA.name} ${conjugateSideVerb(descA, "declares", "declare")} war on ${descB.name}`
+			: `War erupts between ${slots.length} rival powers`;
 	newspaper.publish({
 		kind: "war-declared",
 		image: "war-declared",
 		major: true,
-		headline: `${descA.name} ${conjugateSideVerb(descA, "declares", "declare")} war on ${descB.name}`,
-		subhead: opts.reason
-			? `${opts.reason}. Columns cross the frontier as ${descB.name} ${conjugateSideVerb(descB, "mobilizes", "mobilize")} ${descB.pronounPossessive} reserves.`
-			: `Columns roll toward the border as ${descB.name} ${conjugateSideVerb(descB, "mobilizes", "mobilize")} ${descB.pronounPossessive} reserves.`,
+		lat: bInfo?.lat,
+		lng: bInfo?.lng,
+		headline,
+		subhead:
+			slots.length === 2
+				? opts.reason
+					? `${opts.reason}. Columns cross the frontier as ${descB.name} ${conjugateSideVerb(descB, "mobilizes", "mobilize")} ${descB.pronounPossessive} reserves.`
+					: `Columns roll toward the border as ${descB.name} ${conjugateSideVerb(descB, "mobilizes", "mobilize")} ${descB.pronounPossessive} reserves.`
+				: "Multiple nations mobilize simultaneously along contested borders.",
 	});
 
-	if (unitCountsDiv) unitCountsDiv.style.display = "block";
 	if (forcePeaceBtn) forcePeaceBtn.style.display = "block";
 	if (godBombBtn) godBombBtn.style.display = "block";
 	if (quickRestartBtn) quickRestartBtn.style.display = "block";
 	if (typeof rebuildStatsPanel === "function") rebuildStatsPanel();
 	const warDeskEl = document.getElementById("war-desk");
 	if (warDeskEl) warDeskEl.style.display = "flex";
+	influenceLayer?.setLiveWorldOverlay?.(liveWorld);
 	simulationClient.syncControls();
+	updateSpeedControls();
 	updateTensionGlobe();
 	refreshLiveWorldHud(true);
-	updateWarOverview(true);
+	if (_warDetailsOpenId != null) updateWarOverview(true);
 	influenceLayer?.invalidate?.(RENDER_LAYERS.ALL);
-	if (animationFrameId === null) {
+	if (animationFrameId === null && !document.hidden) {
 		animationFrameId = requestAnimationFrame(updateLoop);
 	}
 	return Boolean(war);
+}
+
+async function launchConcurrentWar(countriesA, countriesB, opts = {}) {
+	return launchLiveWarInPlace([countriesA, countriesB], opts);
 }
 
 async function launchLiveWarFromPair(aggressorId, targetId, opts = {}) {
 	const entryA = makeCountryEntry(aggressorId);
 	const entryB = makeCountryEntry(targetId);
 	if (!entryA || !entryB) return false;
-	if (simulationClient.active) {
-		return launchConcurrentWar([entryA], [entryB], opts);
-	}
-	sides = [[entryA], [entryB]];
-	_attackers = sides[0];
-	_defenders = sides[1];
-	activeSideIndex = 0;
-	ffaMode = false;
-	activeFlashpoint = null;
-	updateSidesUI();
-	await startWar({
-		isAutonomous: Boolean(opts.isAutonomous),
-		borderLat: opts.borderLat,
-		borderLng: opts.borderLng,
-	});
-	return true;
+	return launchLiveWarInPlace([[entryA], [entryB]], opts);
 }
 
 function handleSideWarEnd({ treatyType = 1, winnerSide = -1, sideMask = 0 }) {
@@ -1859,6 +1918,9 @@ function handleSideWarEnd({ treatyType = 1, winnerSide = -1, sideMask = 0 }) {
 	);
 
 	if (war) {
+		if (_warDetailsOpenId === war.id) {
+			_warDetailsOpenId = null;
+		}
 		liveWorld.unregisterWar(war.id, {
 			combatants: res?.combatants,
 			headline: treatyHeadline,
@@ -1871,24 +1933,23 @@ function handleSideWarEnd({ treatyType = 1, winnerSide = -1, sideMask = 0 }) {
 	} else {
 		liveWorld.markGeographyDirty();
 	}
+	geopolitics.bump(-6);
 	liveWorld.rebuildGarrisons();
 
 	const remainingWars = liveWorld.getActiveWars();
 	const remainingSides = res?.remainingSides || 0;
 	if (remainingSides > 0 || remainingWars.length > 0) {
-		activeTheaterCities = (cities || []).filter((c) => {
-			const idx = getGridIndex(c.lat, c.lng);
-			return idx !== -1 && landMask[idx] === 2;
-		});
+		activeTheaterCities = cities || [];
 		if (typeof rebuildStatsPanel === "function") rebuildStatsPanel();
 		refreshLiveWorldHud(true);
-		updateWarOverview(true);
+		if (_warDetailsOpenId != null) updateWarOverview(true);
 		updateTensionGlobe();
 		influenceLayer?.invalidate?.(RENDER_LAYERS.ALL);
 		return;
 	}
 
 	// Last war settled: flow smoothly back into live peacetime without freezing the world!
+	_warDetailsOpenId = null;
 	closeBattleInspector();
 	setTreatyAlertVisible(false);
 	newsWarActive = false;
@@ -1900,12 +1961,11 @@ function handleSideWarEnd({ treatyType = 1, winnerSide = -1, sideMask = 0 }) {
 	_attackers = sides[0];
 	_defenders = sides[1];
 	activeSideIndex = 0;
-	activeTheaterCities = [];
+	activeTheaterCities = cities || [];
 	_warOverviewSides = [];
 	_warOverviewLastUpdate = -Infinity;
 	if (statsPanel) statsPanel.style.display = "none";
 	if (casualtyPanel) casualtyPanel.style.display = "none";
-	if (unitCountsDiv) unitCountsDiv.style.display = "none";
 	if (forcePeaceBtn) forcePeaceBtn.style.display = "none";
 	if (godBombBtn) {
 		godBombBtn.style.display = "none";
@@ -2070,6 +2130,61 @@ function syncPaceSelectInputs(nextPace) {
 	}
 }
 
+function updateLiveTopBarMeta(activeWars, crises, inspectedWar) {
+	if (!unitCountsDiv) return;
+	const disp = document.getElementById("unit-counts-display");
+	const labelSpan = unitCountsDiv.querySelector("[data-i18n='UNITS']");
+	unitCountsDiv.style.display = "block";
+	if (inspectedWar) {
+		const counts = (inspectedWar.sideIndices || []).map((s) =>
+			formatInteger(_cachedSideUnitCounts[s] || 0),
+		);
+		if (disp) setPresentationText(disp, counts.join(" vs "));
+		if (labelSpan instanceof HTMLElement) labelSpan.style.display = "";
+		return;
+	}
+	const parts = [];
+	if (activeWars.length > 0) {
+		parts.push(
+			`${activeWars.length} ACTIVE ${activeWars.length === 1 ? "WAR" : "WARS"}`,
+		);
+	} else {
+		parts.push("AT PEACE");
+	}
+	if (crises.length > 0) {
+		parts.push(`${crises.length} ${crises.length === 1 ? "CRISIS" : "CRISES"}`);
+	}
+	if (disp) setPresentationText(disp, parts.join(" · "));
+	if (labelSpan instanceof HTMLElement) labelSpan.style.display = "none";
+}
+
+function getCompactWarMetrics(war) {
+	const indices = war.sideIndices || [];
+	const cells = [];
+	const forces = [];
+	let totalCells = 0;
+	for (const s of indices) {
+		let sideCells = 0;
+		let sideForce = 0;
+		for (const c of sides[s] || []) {
+			if (!(c?.id > 0)) continue;
+			const st = latestCountryStats.get(c.id);
+			sideCells += st?.occupied ?? st?.controlled ?? 0;
+			sideForce += livePersonnelByCountry.get(c.id) || 0;
+		}
+		if (sideForce <= 0) sideForce = Math.max(0, sideSoldiers[s] || 0);
+		cells.push(sideCells);
+		forces.push(sideForce);
+		totalCells += sideCells;
+	}
+	const pcts =
+		totalCells > 0
+			? cells.map((v) => Math.max(4, Math.round((v / totalCells) * 100)))
+			: indices.map(() => Math.round(100 / Math.max(1, indices.length)));
+	const elapsedDays = Math.max(1, liveWorld.dayCount - (war.startDay || 0) + 1);
+	return { pcts, forces, elapsedDays };
+}
+
 function refreshLiveWorldHud(force = false) {
 	if (typeof document === "undefined" || !liveWorldEnabled) return;
 	if (gameMode !== "CONQUEST" || godModeActive) return;
@@ -2079,22 +2194,25 @@ function refreshLiveWorldHud(force = false) {
 	const activeWars = liveWorld.getActiveWars();
 	const crises = liveWorld.getCrises();
 	const summary = liveWorld.getSummary();
-	const isPeace = gameState === "LIVE_PEACE" || activeWars.length === 0;
-
-	// Header status title & meta
-	if (statusText) {
-		if (isPeace) {
-			statusText.innerText = currentScenarioContext?.name || "World at Peace";
-		} else if (activeWars.length >= 2) {
-			const focused = liveWorld.getFocusedWar() || activeWars[0];
-			statusText.innerText = `${focused.name} · +${activeWars.length - 1} ${activeWars.length === 2 ? "war" : "wars"}`;
-		} else {
-			statusText.innerText = getActiveConflictStatusTitle();
-		}
+	const inspectedWar =
+		_warDetailsOpenId != null
+			? activeWars.find((w) => w.id === _warDetailsOpenId) || null
+			: null;
+	if (_warDetailsOpenId != null && !inspectedWar) {
+		_warDetailsOpenId = null;
 	}
+
+	// Calm, consistent live-world top bar (only switches to war title when viewing Details)
+	if (statusText) {
+		statusText.innerText = inspectedWar
+			? inspectedWar.name
+			: currentScenarioContext?.name || "World at Peace";
+	}
+	updateLiveTopBarMeta(activeWars, crises, inspectedWar);
 
 	const warDeskEl = document.getElementById("war-desk");
 	const titleEl = document.getElementById("war-desk-title");
+	const backBtn = document.getElementById("war-desk-back-btn");
 	const filterBtn = document.getElementById("war-desk-filter-btn");
 	const tabsEl = document.getElementById("war-desk-tabs");
 	const overviewPanel = document.getElementById("war-desk-overview-panel");
@@ -2103,9 +2221,12 @@ function refreshLiveWorldHud(force = false) {
 	const footerEl = document.getElementById("war-desk-live-footer");
 	if (!warDeskEl || !affairsEl || !tabsEl || !footerEl) return;
 
-	if (isPeace && gameState === "LIVE_PEACE") {
-		warDeskEl.style.display = "flex";
+	warDeskEl.style.display = "flex";
+
+	// Primary always-on live view: World Affairs (shows active wars compactly + crises + treaties)
+	if (!inspectedWar) {
 		if (titleEl) titleEl.textContent = "World Affairs";
+		if (backBtn) backBtn.hidden = true;
 		if (filterBtn) filterBtn.style.display = "none";
 		tabsEl.hidden = true;
 		if (overviewPanel) overviewPanel.style.display = "none";
@@ -2123,16 +2244,28 @@ function refreshLiveWorldHud(force = false) {
 		) {
 			return;
 		}
+
+		const warMetrics = activeWars.map((w) => ({
+			w,
+			m: getCompactWarMetrics(w),
+		}));
 		const sig = JSON.stringify({
 			p: summary.pace,
 			t: summary.activeTruceCount,
+			f: summary.freeSideSlots,
+			w: warMetrics.map(({ w, m }) => [
+				w.id,
+				w.name,
+				m.elapsedDays,
+				m.pcts,
+				m.forces.map((x) => Math.round(x / 500)),
+			]),
 			c: crises.map((c) => [c.id, c.stage, Math.round(c.progress)]),
 			r: liveWorld.getRecentTreaties().map((x) => x.headline),
 		});
 		if (
 			!force &&
-			sig === _liveHudLastSig &&
-			now - _lastWarAffairsRenderMs < 400
+			(sig === _liveHudLastSig || now - _lastWarAffairsRenderMs < 420)
 		)
 			return;
 		_liveHudLastSig = sig;
@@ -2158,20 +2291,122 @@ function refreshLiveWorldHud(force = false) {
 			refreshLiveWorldHud(true);
 		});
 
+		const statusSummary =
+			activeWars.length > 0
+				? `${activeWars.length} ${activeWars.length === 1 ? "war" : "wars"}${
+						summary.activeTruceCount > 0
+							? ` · ${summary.activeTruceCount} ${summary.activeTruceCount === 1 ? "truce" : "truces"}`
+							: ""
+					}`
+				: summary.activeTruceCount > 0
+					? `At peace · ${summary.activeTruceCount} ${summary.activeTruceCount === 1 ? "truce" : "truces"}`
+					: "World at peace";
+
 		const nodes = [
 			el(
 				"div",
 				{ className: "wa-toolbar" },
-				el("span", {
-					className: "wa-summary-copy",
-					text:
-						summary.activeTruceCount > 0
-							? `At peace · ${summary.activeTruceCount} ${summary.activeTruceCount === 1 ? "truce" : "truces"}`
-							: "World at peace",
-				}),
+				el("span", { className: "wa-summary-copy", text: statusSummary }),
 				paceSelect,
 			),
 		];
+
+		if (warMetrics.length > 0) {
+			nodes.push(
+				el("div", {
+					className: "wa-section-label",
+					text: `Active Wars (${warMetrics.length})`,
+				}),
+			);
+			for (const { w, m } of warMetrics) {
+				const titleBtn = el(
+					"button",
+					{
+						className: "wa-war-title",
+						attrs: { type: "button", title: "Pan camera to front line" },
+					},
+					el(
+						"span",
+						{ className: "war-desk-tab-dots" },
+						el("span", {
+							className: "war-desk-tab-dot",
+							style: {
+								backgroundColor: String(w.colorA || "#d25046").replace(
+									rgbaRe,
+									"1)",
+								),
+							},
+						}),
+						el("span", {
+							className: "war-desk-tab-dot",
+							style: {
+								backgroundColor: String(w.colorB || "#4682dc").replace(
+									rgbaRe,
+									"1)",
+								),
+							},
+						}),
+					),
+					el("span", { text: w.name }),
+				);
+				titleBtn.onclick = () => {
+					liveWorld.setFocusedWar(w.id);
+					panToWar(w);
+				};
+
+				const detailsBtn = el("button", {
+					className: "wa-mini-action",
+					text: "Details",
+					attrs: { type: "button", title: "Open full War Overview ledger" },
+				});
+				detailsBtn.onclick = () => {
+					_warDetailsOpenId = w.id;
+					liveWorld.setFocusedWar(w.id);
+					refreshLiveWorldHud(true);
+					updateWarOverview(true);
+				};
+
+				const tugSegs = (w.sideIndices || []).map((s, idx) =>
+					el("div", {
+						className: "wa-war-tug-seg",
+						style: {
+							width: `${m.pcts[idx] || 0}%`,
+							backgroundColor: String(
+								sideColors[s] || (idx === 0 ? "#d25046" : "#4682dc"),
+							).replace(rgbaRe, "1)"),
+						},
+					}),
+				);
+				const forceCopy =
+					m.forces.length >= 2
+						? m.forces.slice(0, 2).map(formatCompactForce).join(" vs ") +
+							(m.forces.length > 2 ? ` (+${m.forces.length - 2})` : "")
+						: formatCompactForce(m.forces[0] || 0);
+
+				nodes.push(
+					el(
+						"div",
+						{ className: "wa-war-card" },
+						el(
+							"div",
+							{ className: "wa-war-top" },
+							titleBtn,
+							el("span", {
+								className: "wa-war-duration",
+								text: formatWarDurationDays(m.elapsedDays),
+							}),
+						),
+						el("div", { className: "wa-war-tug" }, ...tugSegs),
+						el(
+							"div",
+							{ className: "wa-war-bottom" },
+							el("span", { className: "wa-war-meta", text: forceCopy }),
+							detailsBtn,
+						),
+					),
+				);
+			}
+		}
 
 		nodes.push(
 			el("div", {
@@ -2196,7 +2431,14 @@ function refreshLiveWorldHud(force = false) {
 				const sparkBtn = el("button", {
 					className: "wa-mini-action wa-mini-action--spark",
 					text: "Spark",
-					attrs: { type: "button", title: "Escalate immediately to war" },
+					attrs: {
+						type: "button",
+						disabled: summary.freeSideSlots < 2,
+						title:
+							summary.freeSideSlots >= 2
+								? "Escalate immediately to war"
+								: "All 8 war side slots are in use",
+					},
 				});
 				sparkBtn.onclick = () => liveWorld.sparkCrisisNow(c.id);
 
@@ -2250,7 +2492,9 @@ function refreshLiveWorldHud(force = false) {
 					text:
 						summary.pace === "manual"
 							? "Autonomous wars are off. Click any nation or open Spark War to start a conflict."
-							: "Borders are quiet. New flashpoints will emerge as the clock advances.",
+							: summary.freeSideSlots < 2
+								? "Maximum concurrent wars active. New crises emerge once a war signs peace."
+								: "Borders are quiet. New flashpoints will emerge as the clock advances.",
 				}),
 			);
 		}
@@ -2276,17 +2520,18 @@ function refreshLiveWorldHud(force = false) {
 			);
 		}
 
+		const canAddWar = summary.freeSideSlots >= 2;
 		const sparkBtn = el("button", {
 			className: "mini-btn",
 			text: "+ Spark War",
-			attrs: { type: "button" },
+			attrs: { type: "button", disabled: !canAddWar },
 		});
 		sparkBtn.onclick = () => openSparkWarDrawer();
 
 		const randBtn = el("button", {
 			className: "mini-btn",
 			text: "Random War",
-			attrs: { type: "button" },
+			attrs: { type: "button", disabled: !canAddWar },
 		});
 		randBtn.onclick = () => {
 			const c = liveWorld.spawnCrisis({ initialProgress: 95, announce: false });
@@ -2298,30 +2543,26 @@ function refreshLiveWorldHud(force = false) {
 		return;
 	}
 
-	// Active war(s) view inside #war-desk
-	if (titleEl) {
-		titleEl.textContent =
-			activeWars.length >= 2
-				? `War Overview (${activeWars.length})`
-				: "War Overview";
-	}
+	// On-demand full War Overview drill-down (opened only when user clicked Details)
+	if (titleEl) titleEl.textContent = "War Overview";
+	if (backBtn) backBtn.hidden = false;
 	if (filterBtn) filterBtn.style.display = "";
 	if (overviewPanel) overviewPanel.style.display = "";
 	affairsEl.hidden = true;
 
 	if (activeWars.length >= 2) {
 		tabsEl.hidden = false;
-		const focusedId = liveWorld.focusedWarId;
 		const tabNodes = activeWars.map((w) => {
+			const isSelected = w.id === inspectedWar.id;
 			const btn = el(
 				"button",
 				{
-					className: `war-desk-tab${w.id === focusedId ? " is-active" : ""}`,
+					className: `war-desk-tab${isSelected ? " is-active" : ""}`,
 					attrs: {
 						type: "button",
 						role: "tab",
-						"aria-selected": String(w.id === focusedId),
-						title: `${w.name} — click to focus & pan`,
+						"aria-selected": String(isSelected),
+						title: `${w.name} — click to inspect & pan`,
 					},
 				},
 				el(
@@ -2349,6 +2590,7 @@ function refreshLiveWorldHud(force = false) {
 				el("span", { text: w.shortLabel }),
 			);
 			btn.onclick = () => {
+				_warDetailsOpenId = w.id;
 				liveWorld.setFocusedWar(w.id);
 				panToWar(w);
 				refreshLiveWorldHud(true);
@@ -2361,29 +2603,23 @@ function refreshLiveWorldHud(force = false) {
 		tabsEl.hidden = true;
 	}
 
-	// Compact footer strip while watching active wars
 	footerEl.hidden = false;
-	const freeCount = summary.freeSideSlots;
-	const crisisCopy =
-		crises.length > 0
-			? `${crises.length} ${crises.length === 1 ? "crisis" : "crises"} brewing`
-			: freeCount >= 2
-				? `${Math.floor(freeCount / 2)} war ${Math.floor(freeCount / 2) === 1 ? "slot" : "slots"} free`
-				: "Max concurrent wars";
-	const addWarBtn = el("button", {
+	const backFooterBtn = el("button", {
 		className: "wa-mini-action",
-		text: "+ Spark War",
-		attrs: {
-			type: "button",
-			disabled: freeCount < 2,
-			title:
-				freeCount >= 2
-					? "Start another concurrent war on the running map"
-					: "Wait for a war to finish before starting another",
-		},
+		text: "← World Affairs",
+		attrs: { type: "button" },
 	});
-	addWarBtn.onclick = () => openSparkWarDrawer();
-	footerEl.replaceChildren(el("span", { text: crisisCopy }), addWarBtn);
+	backFooterBtn.onclick = () => {
+		_warDetailsOpenId = null;
+		refreshLiveWorldHud(true);
+	};
+	const panBtn = el("button", {
+		className: "wa-mini-action",
+		text: "Jump to Front",
+		attrs: { type: "button" },
+	});
+	panBtn.onclick = () => panToWar(inspectedWar);
+	footerEl.replaceChildren(backFooterBtn, panBtn);
 }
 
 /** Called after a Conquest scenario loads to enter the always-running HOI4 world view. */
@@ -2394,6 +2630,8 @@ export function enterLiveWorldAfterLoad() {
 		animationFrameId = null;
 	}
 	simulationClient.stop();
+	_wasmWarmupPromise = null;
+	_warDetailsOpenId = null;
 	liveWorld.reset({ keepPace: true });
 	const paceSel = /** @type {HTMLSelectElement | null} */ (
 		document.getElementById("live-world-pace-select")
@@ -2406,6 +2644,7 @@ export function enterLiveWorldAfterLoad() {
 	_attackers = sides[0];
 	_defenders = sides[1];
 	activeSideIndex = 0;
+	activeTheaterCities = cities || [];
 	ffaMode = false;
 	_sparkWarDrawerOpen = false;
 	_pendingConcurrentDraft = null;
@@ -2428,7 +2667,6 @@ export function enterLiveWorldAfterLoad() {
 	if (setupPanel) setupPanel.style.display = "none";
 	if (statsPanel) statsPanel.style.display = "none";
 	if (casualtyPanel) casualtyPanel.style.display = "none";
-	if (unitCountsDiv) unitCountsDiv.style.display = "none";
 	if (forcePeaceBtn) forcePeaceBtn.style.display = "none";
 	if (godBombBtn) godBombBtn.style.display = "none";
 	if (speedControls) speedControls.style.display = "flex";
@@ -2440,6 +2678,8 @@ export function enterLiveWorldAfterLoad() {
 	updateTensionGlobe();
 	refreshLiveWorldHud(true);
 	_perfLastTime = 0;
+	// Silently warm up persistent WASM worker in background so the very first war has zero loading screen.
+	void ensurePersistentWasmReady();
 	if (!document.hidden) {
 		animationFrameId = requestAnimationFrame(updateLoop);
 	}
@@ -2451,6 +2691,10 @@ document
 document
 	.getElementById("close-setup-drawer-btn")
 	?.addEventListener("click", () => closeSparkWarDrawer());
+document.getElementById("war-desk-back-btn")?.addEventListener("click", () => {
+	_warDetailsOpenId = null;
+	refreshLiveWorldHud(true);
+});
 
 function updateTensionGlobe() {
 	if (!tensionGlobe) return;
@@ -7561,6 +7805,7 @@ function warDeskOverviewRows() {
 
 function updateWarOverview(force = false) {
 	if (gameMode !== "CONQUEST" || !_warOverviewSides.length) return;
+	if (liveWorldEnabled && _warDetailsOpenId == null) return;
 	const now = performance.now();
 	if (
 		!force &&
@@ -7569,23 +7814,20 @@ function updateWarOverview(force = false) {
 	)
 		return;
 	_warOverviewLastUpdate = now;
-	const durationDays =
-		currentWar && Number.isFinite(currentWar.startDay) && gameTimeDate
+	const activeWar =
+		liveWorldEnabled && _warDetailsOpenId != null
+			? liveWorld.getActiveWars().find((w) => w.id === _warDetailsOpenId) ||
+				liveWorld.getFocusedWar()
+			: null;
+	const durationDays = activeWar
+		? Math.max(1, liveWorld.dayCount - (activeWar.startDay || 0) + 1)
+		: currentWar && Number.isFinite(currentWar.startDay) && gameTimeDate
 			? Math.max(1, dayNumber(gameTimeDate) - currentWar.startDay + 1)
 			: null;
-	let durationText = "";
-	if (durationDays !== null) {
-		const months = Math.floor(durationDays / 30);
-		const days = durationDays % 30;
-		if (months > 0 && days > 0) {
-			durationText = `${months}m ${days}d`;
-		} else if (months > 0) {
-			durationText = `${months} ${months === 1 ? "month" : "months"}`;
-		} else {
-			durationText = `Day ${Math.max(1, durationDays)}`;
-		}
-	}
-	const title = getActiveConflictStatusTitle() || "Active Conflict";
+	const durationText =
+		durationDays !== null ? formatWarDurationDays(durationDays) : "";
+	const title =
+		activeWar?.name || getActiveConflictStatusTitle() || "Active Conflict";
 	renderWarOverview(warDeskOverviewRows(), document, {
 		title,
 		durationText,
@@ -7606,6 +7848,31 @@ export async function startWar(liveOpts = {}) {
 		return launchConcurrentWar(aList, bList, { isAutonomous: false });
 	}
 	closeSparkWarDrawer();
+	// Zero-loading-screen in-place launch directly into the warm persistent WASM world.
+	if (liveWorldEnabled && gameMode === "CONQUEST") {
+		const draftLists = (sides || [])
+			.filter((list) => list?.length > 0)
+			.map((list) => list.map((c) => ({ ...c })));
+		if (draftLists.length >= 2) {
+			// Clear setup placeholders before allocating recycled side slots when coming from peace.
+			if (liveWorld.getActiveWars().length === 0) {
+				sides = [[], []];
+				_attackers = sides[0];
+				_defenders = sides[1];
+			}
+			const launched = await launchLiveWarInPlace(draftLists, {
+				isAutonomous: Boolean(liveOpts.isAutonomous),
+				flashpointId: activeFlashpoint || null,
+				borderLat: liveOpts.borderLat,
+				borderLng: liveOpts.borderLng,
+			});
+			if (launched) return true;
+			// Restore draft if allocation failed so nothing is lost.
+			if (liveWorld.getActiveWars().length === 0) {
+				sides = draftLists;
+			}
+		}
+	}
 	simulationClient.stop();
 	ensureSideInfluenceMaps();
 	const result = await lifecycle.startWar();
@@ -7651,6 +7918,7 @@ export async function startWar(liveOpts = {}) {
 					borderLng: bInfo?.lng ?? null,
 				});
 			}
+			activeTheaterCities = cities || [];
 			influenceLayer?.setLiveWorldOverlay?.(liveWorld);
 			refreshLiveWorldHud(true);
 		}
@@ -8078,7 +8346,14 @@ export function updateLoop() {
 		}
 	}
 
-	if (_cachedUnitCountSpans.length) {
+	if (liveWorldEnabled && gameMode === "CONQUEST") {
+		const activeWars = liveWorld.getActiveWars();
+		const inspected =
+			_warDetailsOpenId != null
+				? activeWars.find((w) => w.id === _warDetailsOpenId) || null
+				: null;
+		updateLiveTopBarMeta(activeWars, liveWorld.getCrises(), inspected);
+	} else if (_cachedUnitCountSpans.length) {
 		for (let si = 0; si < _cachedUnitCountSpans.length; si++) {
 			const spanEl = _cachedUnitCountSpans[si];
 			if (spanEl) {
@@ -8110,11 +8385,15 @@ export function updateLoop() {
 
 	// Throttled UI rendering in Flag mode to maintain responsive interaction and framerate
 
-	// Smooth real-time War Overview & Combatants HUD update (~10 Hz)
+	// Smooth real-time World Affairs / on-demand War Overview update
 	if (realNow - _lastCombatantsHudAt >= 100) {
 		_lastCombatantsHudAt = realNow;
 		updateCombatantsUI();
-		updateWarOverview();
+		if (liveWorldEnabled && _warDetailsOpenId == null) {
+			refreshLiveWorldHud(false);
+		} else {
+			updateWarOverview();
+		}
 	}
 
 	// Refresh casualty values at most every 100 ms for a live counting effect.

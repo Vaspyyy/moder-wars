@@ -54,6 +54,7 @@ const HISTORY_LIMIT = 40;
  * @param {(item: object) => string} [options.getEditionLabel]
  * @param {() => boolean} [options.shouldPauseOnMajor]
  * @param {() => void} [options.pauseSimulation]
+ * @param {(lat: number, lng: number) => void} [options.onPan]
  */
 export function createNewspaper(documentRef, options = {}) {
 	const stack = documentRef?.getElementById?.("newspaper-stack") || null;
@@ -180,13 +181,28 @@ export function createNewspaper(documentRef, options = {}) {
 	function showWire(item) {
 		if (!stack) return;
 		const wire = el("div", "news-wire");
+		const hasCoords = Number.isFinite(item?.lat) && Number.isFinite(item?.lng);
+		wire.setAttribute?.(
+			"title",
+			hasCoords ? "Click to jump to border (dismisses)" : "Click to dismiss",
+		);
 		wire.append(
 			el("b", "news-wire-tag", "Telegraph"),
 			el("span", "news-wire-text", item.headline),
 		);
+		wire.addEventListener?.("click", () => {
+			if (hasCoords) options.onPan?.(item.lat, item.lng);
+			dismiss(wire);
+		});
 		stack.append(wire);
-		const wires = stack.querySelectorAll?.(".news-wire") || [];
-		if (wires.length > MAX_WIRES) dismiss(wires[0]);
+		const allWires = Array.from(stack.querySelectorAll?.(".news-wire") || []);
+		const liveWires = allWires.filter(
+			(w) => !w.classList?.contains?.("is-leaving"),
+		);
+		while (liveWires.length > MAX_WIRES) {
+			const oldest = liveWires.shift();
+			if (oldest) dismiss(oldest);
+		}
 		const wireTimer = setTimeout(() => {
 			pendingWireTimers.delete(wireTimer);
 			dismiss(wire);
@@ -301,7 +317,7 @@ export function createNewspaper(documentRef, options = {}) {
 	archiveTrigger?.addEventListener?.("click", toggleArchive);
 
 	/**
-	 * @param {{headline: string, subhead?: string, image?: string, major?: boolean, kind?: string, edition?: string, dismissLabel?: string, dateObj?: {year: number, month: number, day: number}, dateLabel?: string}} item
+	 * @param {{headline: string, subhead?: string, image?: string, major?: boolean, kind?: string, edition?: string, dismissLabel?: string, dateObj?: {year: number, month: number, day: number}, dateLabel?: string, lat?: number, lng?: number}} item
 	 */
 	function publish(item) {
 		if (!item?.headline) return;

@@ -165,6 +165,8 @@ pub struct World {
     pub persistent_mode: bool,
     /// Bitmask of sides whose war-end event was already emitted and awaits JS settlement.
     pub pending_settle_mask: u8,
+    /// Tick when each side entered `pending_settle_mask` (allows safe re-emit if missed).
+    pending_settle_tick: [u32; MAX_SIDES],
     pub config_flags: u32,
     pub war_grace_ticks: u32,
     pub max_units_per_side: u32,
@@ -257,6 +259,7 @@ impl World {
             war_over: false,
             persistent_mode: false,
             pending_settle_mask: 0,
+            pending_settle_tick: [0; MAX_SIDES],
             config_flags: CFG_MOUNTAINS,
             war_grace_ticks: 150, // 10s at 15 Hz
             max_units_per_side: 1200,
@@ -1185,14 +1188,25 @@ impl World {
         }
     }
 
-    /// Run `count` logical simulation ticks (15 Hz at 1x speed).
+    /// Run `count` logical simulation ticks (30 Hz at 1x speed).
+    /// Events accumulate until explicitly drained via `mw_clear_events()` (or `w.events.clear()`)
+    /// so multi-step worker turns at high speed never drop capitulations, peace offers, or war ends.
     pub fn step_ticks(&mut self, count: u32) -> usize {
-        self.events.clear();
         for _ in 0..count {
             if self.war_over {
                 break;
             }
             self.step_one();
+        }
+        // Bound explosion audio events if a caller runs many steps without draining.
+        if self.events.len() > 2048 {
+            let mut kept = Vec::with_capacity(512);
+            for ev in self.events.as_chunks::<4>().0 {
+                if ev[0] != EVENT_EXPLOSION {
+                    kept.extend_from_slice(ev);
+                }
+            }
+            self.events = kept;
         }
         self.units.pack_render_buffer(self.nominal_personnel);
         self.pack_bombs_and_explosions();
@@ -2849,11 +2863,12 @@ impl World {
             let controlled = self.grid.country_controlled[c.id as usize];
             let initial = c.initial_cells.max(1);
             let pct = (controlled as f32) / (initial as f32);
-            let collapsed = (pct < 0.08 && c.unit_count == 0)
-                || (pct < 0.03)
-                || (c.capital_lost && pct < 0.18 && c.unit_count < 3)
+            let collapsed = (pct < 0.12 && c.unit_count == 0)
+                || (pct < 0.06)
+                || (c.capital_lost && pct < 0.15)
+                || (c.capital_lost && pct < 0.25 && c.unit_count <= 4)
                 // Home-front collapse: mutinies & government fall after total war exhaustion
-                || (c.war_support < 5.0 && pct < 0.65);
+                || (c.war_support < 10.0 && pct < 0.65);
             if collapsed {
                 // Only capitulate if actually has an active hostile opponent
                 let mut has_enemy = false;
@@ -3090,7 +3105,24 @@ impl World {
                     }
                 }
                 if (comp_mask & self.pending_settle_mask) == comp_mask {
-                    continue;
+                    // Self-healing safety: re-emit once if still unsettled after 180 ticks.
+                    let mut stale = true;
+                    for (s, &since) in self
+                        .pending_settle_tick
+                        .iter()
+                        .enumerate()
+                        .take(side_limit)
+                    {
+                        if (comp_mask & (1u8 << s)) != 0
+                            && self.tick.saturating_sub(since) < 180
+                        {
+                            stale = false;
+                            break;
+                        }
+                    }
+                    if !stale {
+                        continue;
+                    }
                 }
                 // Wait briefly after war declaration so all sides finish spawning before victory checks.
                 let mut in_startup_grace = false;
@@ -3131,6 +3163,16 @@ impl World {
                 }
                 if !comp_hostile_alive {
                     self.pending_settle_mask |= comp_mask;
+                    for (s, slot) in self
+                        .pending_settle_tick
+                        .iter_mut()
+                        .enumerate()
+                        .take(side_limit)
+                    {
+                        if (comp_mask & (1u8 << s)) != 0 {
+                            *slot = self.tick;
+                        }
+                    }
                     let treaty_type = if active_count >= 1 { 1 } else { 2 };
                     self.events.extend_from_slice(&[
                         EVENT_SIDE_WAR_END,
@@ -3140,6 +3182,16 @@ impl World {
                     ]);
                 } else if comp_units == 0 && comp_recruitable < self.nominal_personnel as f64 {
                     self.pending_settle_mask |= comp_mask;
+                    for (s, slot) in self
+                        .pending_settle_tick
+                        .iter_mut()
+                        .enumerate()
+                        .take(side_limit)
+                    {
+                        if (comp_mask & (1u8 << s)) != 0 {
+                            *slot = self.tick;
+                        }
+                    }
                     self.events.extend_from_slice(&[
                         EVENT_SIDE_WAR_END,
                         2,
@@ -3286,6 +3338,7 @@ impl World {
             self.side_prev_cells[s] = 0;
             self.side_start_tick[s] = 0;
             self.side_last_treaty_tick[s] = 0;
+            self.pending_settle_tick[s] = 0;
             self.soldiers_per_unit[s] = self.nominal_personnel;
         }
         self.pending_settle_mask &= !side_mask;
@@ -3955,5 +4008,51 @@ mod tests {
         w.set_hostile(0, 1, true);
         assert!(w.join_war(2, 1, 300_000.0, 10_000.0) > 0);
         assert!(w.join_war(1, 0, 1_300_000.0, 20_000.0) > 0);
+    }
+
+    #[test]
+    fn step_ticks_preserves_events_across_single_tick_worker_bursts() {
+        let mut w = World::new(120, 60, 0.25, 2026);
+        w.persistent_mode = true;
+        w.war_grace_ticks = 5;
+        w.nominal_personnel = 500.0;
+        for y in 15..35 {
+            for x in 10..26 {
+                let idx = y * 120 + x;
+                w.grid.flags[idx] = FLAG_LAND;
+                w.grid.owner[idx] = 1;
+                w.grid.sovereign[idx] = 1;
+            }
+            for x in 26..42 {
+                let idx = y * 120 + x;
+                w.grid.flags[idx] = FLAG_LAND;
+                w.grid.owner[idx] = 2;
+                w.grid.sovereign[idx] = 2;
+            }
+        }
+        w.add_city(25 * 120 + 18, 1, 500_000, true);
+        w.add_city(25 * 120 + 34, 2, 300_000, true);
+        w.finalize_init();
+        w.set_hostile(0, 1, true);
+        assert!(w.join_war(1, 0, 1_000_000.0, 15_000.0) > 0);
+        assert!(w.join_war(2, 1, 500_000.0, 8_000.0) > 0);
+        for y in 15..35 {
+            for x in 26..42 {
+                w.grid.set_owner(y * 120 + x, 1);
+            }
+        }
+        // Simulate worker calling step_ticks(1) 75 times (crossing tick 60 + 15 extra ticks)
+        // WITHOUT calling events.clear() between steps.
+        for _ in 0..75 {
+            w.step_ticks(1);
+        }
+        assert!(
+            w.events
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|e| e[0] == EVENT_SIDE_WAR_END && e[3] == 0b0011),
+            "EVENT_SIDE_WAR_END must survive subsequent step_ticks(1) calls until drained"
+        );
     }
 }

@@ -372,21 +372,26 @@ for (let y = 20; y < 44; y++) {
 }
 engine.paintCells(new Uint32Array(overrun));
 
+// Step 1 tick at a time (like the Web Worker clock at 5x-10x) across 75 ticks without
+// draining events between ticks; EVENT_SIDE_WAR_END must NOT be wiped by subsequent steps.
+for (let t = 0; t < 75; t++) {
+	engine.step(1);
+}
 let sideEndEvent = null;
-for (let k = 0; k < 4 && !sideEndEvent; k++) {
-	engine.step(15);
-	const frame = engine.extractFrame(false, 0, 15);
-	for (let i = 0; i + 3 < frame.events.length; i += 4) {
-		if (frame.events[i] === EVENT_SIDE_WAR_END) {
-			sideEndEvent = {
-				treatyType: frame.events[i + 1],
-				winnerSide: frame.events[i + 2],
-				sideMask: frame.events[i + 3],
-			};
-		}
+const endFrame = engine.extractFrame(false, 0, 75);
+for (let i = 0; i + 3 < endFrame.events.length; i += 4) {
+	if (endFrame.events[i] === EVENT_SIDE_WAR_END) {
+		sideEndEvent = {
+			treatyType: endFrame.events[i + 1],
+			winnerSide: endFrame.events[i + 2],
+			sideMask: endFrame.events[i + 3],
+		};
 	}
 }
-assert.ok(sideEndEvent, "EVENT_SIDE_WAR_END emitted for War 1");
+assert.ok(
+	sideEndEvent,
+	"EVENT_SIDE_WAR_END emitted and preserved across single-tick burst",
+);
 assert.equal(
 	sideEndEvent.sideMask,
 	0b0011,
