@@ -312,6 +312,9 @@ export function createInspectorControls(runtime) {
 			const meta = runtime.countryMetadata[runtime.editingCountryId - 1];
 			if (meta) {
 				meta.overlordId = null;
+				if (runtime.puppetOverlords instanceof Map) {
+					runtime.puppetOverlords.delete(runtime.editingCountryId);
+				}
 				runtime.sides.flat().forEach((c) => {
 					if (c.id === runtime.editingCountryId) c.overlordId = null;
 				});
@@ -321,6 +324,11 @@ export function createInspectorControls(runtime) {
 					runtime.updateCountryFlag(runtime.editingCountryId, meta.baseFlagUrl);
 				}
 
+				runtime.markAllianceCacheDirty?.();
+				runtime.influenceLayer?.setDiplomacyOverlay?.(runtime.puppetOverlords);
+				runtime.influenceLayer?._glRenderer?.setDiplomacyOverlay?.(
+					runtime.puppetOverlords,
+				);
 				runtime.statusText.innerText = `Vassal status cleared for ${meta.name}`;
 				runtime.openInspector(runtime.editingCountryId);
 				runtime.influenceLayer.render();

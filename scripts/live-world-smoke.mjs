@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
+	collectRelatedPuppetIds,
 	createLiveWorld,
 	crisisStageForProgress,
+	expandPuppetCoalitions,
 	LIVE_WORLD_PACES,
 	normalizeLiveWorldPace,
 	PEACETIME_SIDE_SENTINEL,
+	resolveRootOverlord,
 	UNIT_FLAG_MOBILIZING,
 	UNIT_FLAG_PEACETIME,
 } from "../src/live-world.js";
@@ -419,6 +422,73 @@ assert.ok(
 	"settled former loser can join a new war on recycled slot",
 );
 
+// --- 1b. Transitive puppet auto-join & cycle-safe overlord resolution
+{
+	const meta = [
+		{ id: 1, name: "Empire", color: "#3366cc", overlordId: null },
+		{ id: 2, name: "Vassal A", color: "#cc3333", overlordId: 1 },
+		{ id: 3, name: "Sub-Vassal", color: "#33cc66", overlordId: 2 },
+		{ id: 4, name: "Vassal B", color: "#cccc33", overlordId: 1 },
+		{ id: 5, name: "Rival", color: "#9933cc", overlordId: null },
+		{ id: 6, name: "Busy Vassal", color: "#888888", overlordId: 1 },
+	];
+	const rt = {
+		countryMetadata: meta,
+		puppetOverlords: new Map([
+			[2, 1],
+			[3, 2],
+			[4, 1],
+			[6, 1],
+		]),
+		sides: [[], [], [{ id: 6, name: "Busy Vassal" }]],
+	};
+	assert.equal(resolveRootOverlord(3, meta, rt.puppetOverlords), 1);
+	// Cycle guard
+	const cyclic = new Map([
+		[1, 2],
+		[2, 1],
+	]);
+	assert.ok([1, 2].includes(resolveRootOverlord(1, meta, cyclic)));
+
+	// Master declares war -> calls direct & transitive neutral puppets, leaves busy puppet alone
+	const r1 = expandPuppetCoalitions([[{ id: 1 }], [{ id: 5 }]], rt);
+	assert.deepEqual(
+		r1.sides[0].map((c) => c.id).sort((a, b) => a - b),
+		[1, 2, 3, 4],
+		"master pulls in direct + transitive puppets without stealing busy combatants",
+	);
+	assert.deepEqual(
+		r1.sides[1].map((c) => c.id),
+		[5],
+	);
+
+	// Attacked puppet -> calls in root master + sibling + sub-puppet
+	const r2 = expandPuppetCoalitions([[{ id: 5 }], [{ id: 2 }]], rt);
+	assert.deepEqual(
+		r2.sides[1].map((c) => c.id).sort((a, b) => a - b),
+		[1, 2, 3, 4],
+		"attacked puppet pulls in sovereign master and loyal siblings",
+	);
+
+	// Explicit independence war (Vassal A vs Empire): loyal Vassal B stays with Empire, Sub-Vassal follows Vassal A
+	const r3 = expandPuppetCoalitions([[{ id: 2 }], [{ id: 1 }]], rt);
+	assert.deepEqual(
+		r3.sides[0].map((c) => c.id).sort((a, b) => a - b),
+		[2, 3],
+		"rebelling puppet only pulls its own sub-puppets",
+	);
+	assert.deepEqual(
+		r3.sides[1].map((c) => c.id).sort((a, b) => a - b),
+		[1, 4],
+		"master retains loyal sibling puppets",
+	);
+
+	assert.deepEqual(
+		collectRelatedPuppetIds(1, rt).sort((a, b) => a - b),
+		[2, 3, 4],
+	);
+}
+
 console.log(
-	"Live world & persistent multi-war WASM smoke passed (2 concurrent wars, crisis buildup, garrisons, in-place settlement)",
+	"Live world & persistent multi-war WASM smoke passed (2 concurrent wars, puppet auto-join, crisis buildup, garrisons, in-place settlement)",
 );

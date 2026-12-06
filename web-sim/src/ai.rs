@@ -26,9 +26,12 @@ pub struct SpearheadPlan {
 pub struct SideFlowField {
     pub dir_x: Vec<i8>,
     pub dir_y: Vec<i8>,
-    /// True if this side has at least one direct land frontier with an enemy.
+    /// Non-zero when stepping along `(dir_x, dir_y)` from this coarse cell crosses water
+    /// (embarking onto sea or traversing a narrow strait without a fine-grid land bridge).
+    pub sea_cross: Vec<u8>,
+    /// True if this side has at least one direct dry-land frontier with an enemy.
     pub has_land_front: bool,
-    /// True if water traversal is active (amphibious / island war).
+    /// True if pure naval mode is active (no dry-land frontier exists anywhere).
     pub naval_mode: bool,
     /// Last tick this side's flow field was rebuilt.
     pub built_tick: u32,
@@ -41,6 +44,7 @@ impl SideFlowField {
         Self {
             dir_x: vec![0; clen],
             dir_y: vec![0; clen],
+            sea_cross: vec![0; clen],
             has_land_front: false,
             naval_mode: false,
             built_tick: 0,
@@ -255,7 +259,7 @@ impl AiNavigator {
                 }
                 any_enemy_cells = true;
 
-                // Check 4-neighbors for friendly land
+                // Check 4-neighbors for friendly land connected by a true fine-grid land bridge
                 let mut touches_friendly = false;
                 let mut best_friendly_cx = cx;
                 let mut best_friendly_cy = cy;
@@ -267,7 +271,9 @@ impl AiNavigator {
                     }
                     if let Some(nx) = grid.wrap_cx(cx as isize + dx) {
                         let ncc = ny as usize * cw + nx;
-                        if grid.coarse_side[ncc] == side as i8 {
+                        if grid.coarse_side[ncc] == side as i8
+                            && grid.coarse_pair_has_land_bridge(cx, cy, nx, ny as usize, dx, dy)
+                        {
                             touches_friendly = true;
                             let fu = self.coarse_side_units[ncc][side] as u32;
                             if fu >= best_friendly_u {
@@ -331,21 +337,23 @@ impl AiNavigator {
             }
         }
 
-        // If no direct land frontier exists, activate naval crossing mode!
+        // Pure naval mode when no true dry-land frontier exists anywhere; even during
+        // mainland wars we seed hostile coasts at a higher amphibious cost so coastal islands
+        // (e.g. Gulf of California) and overseas/peninsula allies can embark instead of stalling.
         let naval_mode = land_seeds == 0 && any_enemy_cells;
-        if naval_mode {
-            // Seed enemy coastal cells (or all enemy land if landlocked fallback)
+        if any_enemy_cells {
+            let coast_base: u32 = if naval_mode { 50 } else { 120 };
             for &cc in &enemy_coast_seeds {
                 let idx = cc as usize;
                 let city_b = self.coarse_enemy_city_bonus[idx] as u32;
-                let cost = 50u32.saturating_sub(city_b);
+                let cost = coast_base.saturating_sub(city_b);
                 if self.stamp[idx] != epoch || cost < self.dist[idx] {
                     self.stamp[idx] = epoch;
                     self.dist[idx] = cost;
                     self.heap_push(cost, cc);
                 }
             }
-            if enemy_coast_seeds.is_empty() {
+            if naval_mode && enemy_coast_seeds.is_empty() {
                 // Rare fallback: seed any enemy cell
                 for cy in grid.cwar_y0..grid.cwar_y1 {
                     let row = cy * cw;
@@ -464,29 +472,31 @@ impl AiNavigator {
                 }
             }
         }
-        // Reset directions inside active war bbox (or whole grid if naval)
-        if naval_mode {
-            field.dir_x.fill(0);
-            field.dir_y.fill(0);
-        } else {
-            for cy in grid.cwar_y0..grid.cwar_y1 {
-                let row = cy * cw;
-                for cx in grid.cwar_x0..grid.cwar_x1 {
-                    let cc = row + cx;
-                    field.dir_x[cc] = 0;
-                    field.dir_y[cc] = 0;
-                }
-            }
-        }
+        // Reset full coarse flow field cleanly (~0.01 ms memset) so hybrid water crossings
+        // outside `cwar` never leave stale arrows behind.
+        field.dir_x.fill(0);
+        field.dir_y.fill(0);
+        field.sea_cross.fill(0);
 
         // 2. Run bounded multi-source reverse Dijkstra (8-connected for smooth diagonals).
-        // Limit expansion to prevent runaway on global oceans while still covering entire continents.
+        // Hybrid land + water traversal keeps mainland fronts dry (higher maritime/embark cost)
+        // while letting coastal straits, tiny islands, peninsulas, and overseas allies embark.
         let max_expansions = if naval_mode {
             140_000usize
         } else {
-            70_000usize
+            100_000usize
         };
+        let max_water_expansions = if naval_mode {
+            140_000usize
+        } else {
+            40_000usize
+        };
+        let water_mult: u32 = if naval_mode { 2 } else { 4 };
+        let disembark_penalty: u32 = if naval_mode { 0 } else { 55 };
+        let embark_penalty: u32 = if naval_mode { 0 } else { 35 };
+        let strait_penalty: u32 = if naval_mode { 10 } else { 45 };
         let mut expanded = 0usize;
+        let mut water_expanded = 0usize;
 
         const DIRS: [(isize, isize, u32); 8] = [
             (-1, 0, 10),
@@ -503,6 +513,13 @@ impl AiNavigator {
             let ui = u as usize;
             if cost > self.dist[ui] {
                 continue;
+            }
+            let is_u_land = (grid.coarse_flags[ui] & CFLAG_LAND) != 0;
+            if !is_u_land {
+                if water_expanded >= max_water_expansions {
+                    continue;
+                }
+                water_expanded += 1;
             }
             expanded += 1;
             if expanded > max_expansions {
@@ -524,16 +541,18 @@ impl AiNavigator {
                 let is_land = (cf & CFLAG_LAND) != 0;
 
                 if !is_land {
-                    if !naval_mode {
+                    if water_expanded >= max_water_expansions {
                         continue;
                     }
-                    // Water traversal in naval mode (slightly higher cost than own land)
-                    let ncost = cost + base_step * 2;
+                    // Entering water (in reverse Dijkstra, unit moves from water `ni` onto `ui`).
+                    let extra = if is_u_land { disembark_penalty } else { 0 };
+                    let ncost = cost + base_step * water_mult + extra;
                     if self.stamp[ni] != epoch || ncost < self.dist[ni] {
                         self.stamp[ni] = epoch;
                         self.dist[ni] = ncost;
                         self.fields[side].dir_x[ni] = (-dx) as i8;
                         self.fields[side].dir_y[ni] = (-dy) as i8;
+                        self.fields[side].sea_cross[ni] = 1;
                         self.heap_push(ncost, ni as u32);
                     }
                     continue;
@@ -549,7 +568,16 @@ impl AiNavigator {
                     continue;
                 }
 
+                let is_strait =
+                    is_u_land && !grid.coarse_pair_has_land_bridge(ux, uy, nx, ny as usize, dx, dy);
+                let requires_sea = !is_u_land || is_strait;
+
                 let mut step_cost = base_step;
+                if is_strait {
+                    step_cost += strait_penalty;
+                } else if !is_u_land {
+                    step_cost += embark_penalty;
+                }
                 if is_hostile {
                     step_cost += 12;
                 }
@@ -570,6 +598,7 @@ impl AiNavigator {
                     // Vector points FROM neighbor `ni` TOWARD `ui` (which is closer to goal)
                     self.fields[side].dir_x[ni] = (-dx) as i8;
                     self.fields[side].dir_y[ni] = (-dy) as i8;
+                    self.fields[side].sea_cross[ni] = if requires_sea { 1 } else { 0 };
                     self.heap_push(ncost, ni as u32);
                 }
             }
@@ -741,5 +770,27 @@ impl AiNavigator {
             1.0
         };
         (dy * inv, dx * inv) // (dlat, dlng)
+    }
+
+    /// True if the flow field at `fine_idx` requires entering water (sea crossing or narrow strait).
+    #[inline]
+    pub fn wants_sea_crossing(&self, grid: &Grid, side: usize, fine_idx: usize) -> bool {
+        if side >= self.fields.len() {
+            return false;
+        }
+        let cc = grid.fine_to_coarse(fine_idx);
+        let field = &self.fields[side];
+        cc < field.sea_cross.len() && field.sea_cross[cc] != 0
+    }
+
+    /// True if the coarse flow field at `fine_idx` has a valid non-zero path vector.
+    #[inline]
+    pub fn has_flow_at(&self, grid: &Grid, side: usize, fine_idx: usize) -> bool {
+        if side >= self.fields.len() {
+            return false;
+        }
+        let cc = grid.fine_to_coarse(fine_idx);
+        let field = &self.fields[side];
+        cc < field.dir_x.len() && (field.dir_x[cc] != 0 || field.dir_y[cc] != 0)
     }
 }

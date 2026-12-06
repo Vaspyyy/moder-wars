@@ -14,8 +14,10 @@ import {
 } from "./format.js";
 import { createGeopolitics } from "./geopolitics.js";
 import {
+	collectRelatedPuppetIds,
 	createLiveWorld,
 	crisisStageLabel,
+	expandPuppetCoalitions,
 	LIVE_WORLD_PACE_ORDER,
 	LIVE_WORLD_PACES,
 	normalizeLiveWorldPace,
@@ -1521,6 +1523,27 @@ const geopolitics = createGeopolitics(applicationRuntime, {
 			interventionManpower(id),
 		);
 		if (joined) {
+			const relJoined = [];
+			for (const relId of collectRelatedPuppetIds(id, applicationRuntime)) {
+				if (
+					simulationClient.joinWar(
+						relId,
+						sideIdx,
+						liveWorld.estimateStandingManpower(relId),
+					)
+				) {
+					relJoined.push(countryName(relId));
+				}
+			}
+			if (relJoined.length > 0) {
+				const lead = relJoined.slice(0, 3).join(", ");
+				const extra = relJoined.length > 3 ? ` +${relJoined.length - 3}` : "";
+				newspaper.publish({
+					kind: "intervention",
+					major: false,
+					headline: `${lead}${extra} ${relJoined.length === 1 ? "honors" : "honor"} vassal obligations alongside ${countryName(id)}`,
+				});
+			}
 			const w = liveWorld.findWarBySide(sideIdx);
 			if (w) liveWorld.syncWarName(w.id);
 		}
@@ -1703,10 +1726,18 @@ function ensureWarOverviewSideEntry(sideIdx) {
 }
 
 async function launchLiveWarInPlace(sideCountryLists, opts = {}) {
-	const cleanedLists = (sideCountryLists || [])
+	const rawLists = (sideCountryLists || [])
 		.map((list) => (list || []).filter((c) => c?.id > 0))
 		.filter((list) => list.length > 0);
-	if (cleanedLists.length < 2) return false;
+	if (rawLists.length < 2) return false;
+
+	const { sides: cleanedLists, added: autoPuppetJoins } =
+		expandPuppetCoalitions(rawLists, applicationRuntime, {
+			makeEntry: (cid) => makeCountryEntry(cid),
+		});
+	const autoJoinById = new Map(
+		autoPuppetJoins.map((entry) => [entry.id, entry]),
+	);
 
 	const ready = await ensurePersistentWasmReady();
 	if (!ready) return false;
@@ -1726,6 +1757,8 @@ async function launchLiveWarInPlace(sideCountryLists, opts = {}) {
 	}
 
 	const initialList = [];
+	/** @type {Array<{ id: number, sponsorId: number, role: "subject" | "overlord" }>} */
+	const joinedPuppets = [];
 	let populatedSides = 0;
 	for (let i = 0; i < cleanedLists.length; i++) {
 		const s = slots[i];
@@ -1743,6 +1776,8 @@ async function launchLiveWarInPlace(sideCountryLists, opts = {}) {
 					name: c.name || countryName(c.id),
 					sideIndex: s,
 				});
+				const autoMeta = autoJoinById.get(c.id);
+				if (autoMeta) joinedPuppets.push(autoMeta);
 			}
 		}
 		if (joinedOnSide > 0) populatedSides++;
@@ -1824,6 +1859,29 @@ async function launchLiveWarInPlace(sideCountryLists, opts = {}) {
 					: `Columns roll toward the border as ${descB.name} ${conjugateSideVerb(descB, "mobilizes", "mobilize")} ${descB.pronounPossessive} reserves.`
 				: "Multiple nations mobilize simultaneously along contested borders.",
 	});
+	if (joinedPuppets.length > 0) {
+		/** @type {Map<number, string[]>} */
+		const bySponsor = new Map();
+		for (const jp of joinedPuppets) {
+			let list = bySponsor.get(jp.sponsorId);
+			if (!list) {
+				list = [];
+				bySponsor.set(jp.sponsorId, list);
+			}
+			list.push(countryName(jp.id));
+		}
+		for (const [sponsorId, names] of bySponsor.entries()) {
+			const lead = names.slice(0, 3).join(", ");
+			const extra = names.length > 3 ? ` +${names.length - 3}` : "";
+			newspaper.publish({
+				kind: "intervention",
+				major: false,
+				lat: bInfo?.lat,
+				lng: bInfo?.lng,
+				headline: `${lead}${extra} ${names.length === 1 ? "joins" : "join"} ${countryName(sponsorId)} in the war`,
+			});
+		}
+	}
 
 	if (forcePeaceBtn) forcePeaceBtn.style.display = "block";
 	if (godBombBtn) godBombBtn.style.display = "block";
@@ -2848,6 +2906,8 @@ function reportPocketWipe(info) {
 		kind: "encirclement",
 		image: "encirclement",
 		major,
+		lat: Number.isFinite(info.lat) ? info.lat : undefined,
+		lng: Number.isFinite(info.lng) ? info.lng : undefined,
 		headline: place
 			? `Encirclement near ${place}: ${menText} captured`
 			: `Pocket destroyed: ${menText} captured`,

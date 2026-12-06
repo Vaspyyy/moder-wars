@@ -214,10 +214,11 @@ pub struct World {
     pub coarse_overlay_dirty: bool,
     ai_side_cursor: usize,
     last_pocket_event_tick: u32,
-    pocket_wipe_acc_men: u32,
-    pocket_wipe_acc_lat: f32,
-    pocket_wipe_acc_lng: f32,
-    pocket_wipe_acc_n: u32,
+    /// Per-pocket spatial accumulators so simultaneous encirclements across a theater
+    /// or across concurrent wars each report their own exact personnel-weighted center.
+    pocket_clusters: Vec<PocketCluster>,
+    /// Recent emitted `(tick, lat, lng)` positions for local anti-spam cooldown.
+    recent_pocket_emits: Vec<(u32, f32, f32)>,
     /// Exchange buffer for `export_continuity` / `import_continuity` (JS handoffs).
     pub continuity_buf: Vec<f64>,
     /// Exchange buffer for `settle_sides` `[cell_idx, new_owner_id, ...]` diffs.
@@ -236,6 +237,27 @@ pub struct World {
     unit_friendly_land: Vec<u8>,
     unit_is_super: Vec<u8>,
     unit_engagements: Vec<u8>,
+}
+
+#[derive(Clone, Copy)]
+struct PocketCluster {
+    side: u8,
+    men: u32,
+    weight_lat: f64,
+    weight_dlng: f64,
+    anchor_lng: f32,
+    first_tick: u32,
+    last_tick: u32,
+}
+
+impl PocketCluster {
+    #[inline]
+    fn center(&self) -> (f32, f32) {
+        let w = (self.men.max(1)) as f64;
+        let lat = (self.weight_lat / w) as f32;
+        let lng = wrap_lng(self.anchor_lng + (self.weight_dlng / w) as f32);
+        (lat, lng)
+    }
 }
 
 /// Layout version of the continuity buffer exchanged across JS handoffs.
@@ -299,10 +321,8 @@ impl World {
             coarse_overlay_dirty: true,
             ai_side_cursor: 0,
             last_pocket_event_tick: 0,
-            pocket_wipe_acc_men: 0,
-            pocket_wipe_acc_lat: 0.0,
-            pocket_wipe_acc_lng: 0.0,
-            pocket_wipe_acc_n: 0,
+            pocket_clusters: Vec::with_capacity(16),
+            recent_pocket_emits: Vec::with_capacity(16),
             continuity_buf: Vec::new(),
             settle_buf: Vec::new(),
             recent_flipped: Vec::with_capacity(512),
@@ -835,7 +855,9 @@ impl World {
                 return 0; // capitulated earlier in an unsettled war
             }
         }
-        if self.persistent_mode && self.side_unit_counts[side] == 0 && self.grid.side_cells[side] == 0
+        if self.persistent_mode
+            && self.side_unit_counts[side] == 0
+            && self.grid.side_cells[side] == 0
         {
             self.side_start_tick[side] = self.tick;
             self.side_last_treaty_tick[side] = self.tick;
@@ -1578,10 +1600,7 @@ impl World {
                     let pre_men = self.units.personnel[i];
                     self.apply_damage(i, attr, 0);
                     if (self.units.flags[i] & UNIT_FLAG_DEAD) != 0 {
-                        self.pocket_wipe_acc_men = self.pocket_wipe_acc_men.saturating_add(pre_men);
-                        self.pocket_wipe_acc_lat += lat;
-                        self.pocket_wipe_acc_lng += lng;
-                        self.pocket_wipe_acc_n += 1;
+                        self.record_pocket_loss(side as u8, lat, lng, pre_men);
                         continue;
                     }
                 }
@@ -1597,11 +1616,7 @@ impl World {
                     let captured_men = self.units.personnel[i];
                     let rem = self.units.health[i];
                     self.apply_damage(i, rem + 1.0, 0);
-                    self.pocket_wipe_acc_men =
-                        self.pocket_wipe_acc_men.saturating_add(captured_men);
-                    self.pocket_wipe_acc_lat += lat;
-                    self.pocket_wipe_acc_lng += lng;
-                    self.pocket_wipe_acc_n += 1;
+                    self.record_pocket_loss(side as u8, lat, lng, captured_men);
                     continue;
                 }
             } else {
@@ -1793,13 +1808,12 @@ impl World {
                                 } else {
                                     1.2
                                 };
-                                let org_shock_i = if self.units.kind[j] == UNIT_KIND_ARMOR
-                                    || j_is_arty
-                                {
-                                    1.9
-                                } else {
-                                    1.2
-                                };
+                                let org_shock_i =
+                                    if self.units.kind[j] == UNIT_KIND_ARMOR || j_is_arty {
+                                        1.9
+                                    } else {
+                                        1.2
+                                    };
                                 if width_i > 0.0 {
                                     self.units.org[j] = (self.units.org[j]
                                         - org_shock_j * falloff * width_i)
@@ -1824,18 +1838,15 @@ impl World {
                                 if (self.units.flags[j] & UNIT_FLAG_DEAD) != 0
                                     && (self.units.flags[j] & UNIT_FLAG_ENCIRCLED) != 0
                                 {
-                                    self.pocket_wipe_acc_men =
-                                        self.pocket_wipe_acc_men.saturating_add(pre_j_men);
-                                    self.pocket_wipe_acc_lat += self.units.lat[j];
-                                    self.pocket_wipe_acc_lng += self.units.lng[j];
-                                    self.pocket_wipe_acc_n += 1;
+                                    self.record_pocket_loss(
+                                        other_side as u8,
+                                        self.units.lat[j],
+                                        self.units.lng[j],
+                                        pre_j_men,
+                                    );
                                 }
                                 if (self.units.flags[i] & UNIT_FLAG_DEAD) != 0 && encircled {
-                                    self.pocket_wipe_acc_men =
-                                        self.pocket_wipe_acc_men.saturating_add(pre_i_men);
-                                    self.pocket_wipe_acc_lat += lat;
-                                    self.pocket_wipe_acc_lng += lng;
-                                    self.pocket_wipe_acc_n += 1;
+                                    self.record_pocket_loss(side as u8, lat, lng, pre_i_men);
                                 }
 
                                 self.units.flags[i] |= UNIT_FLAG_IN_BATTLE;
@@ -1891,15 +1902,32 @@ impl World {
             // Compute movement vector: local enemy intercept OR coarse flow field + soft separation
             let mut mv_lat = 0.0f32;
             let mut mv_lng = 0.0f32;
+            let flow_wants_sea =
+                cidx >= 0 && self.ai.wants_sea_crossing(&self.grid, side, cidx as usize);
+            let naval_allowed = self.ai.fields[side].naval_mode
+                || flow_wants_sea
+                || (self.units.flags[i] & UNIT_FLAG_NAVAL_TRANSPORT) != 0;
 
+            let mut used_local_intercept = false;
             if nearest_enemy >= 0 && !enemy_in_engage {
                 let ej = nearest_enemy as usize;
-                let dlat = self.units.lat[ej] - lat;
-                let dlng = wrap_lng_delta(self.units.lng[ej] - lng);
-                let d = (dlat * dlat + dlng * dlng).sqrt().max(1e-5);
-                mv_lat = dlat / d;
-                mv_lng = dlng / d;
-            } else if cidx >= 0 {
+                let e_lat = self.units.lat[ej];
+                let e_lng = self.units.lng[ej];
+                let dlat = e_lat - lat;
+                let dlng = wrap_lng_delta(e_lng - lng);
+                // Don't charge in a straight line into a beach if water separates us from the enemy
+                // unless sea crossing is active; fall back to the Dijkstra flow field instead.
+                let clear_of_water = naval_allowed
+                    || (self.is_land_at(lat + dlat * 0.35, wrap_lng(lng + dlng * 0.35))
+                        && self.is_land_at(lat + dlat * 0.65, wrap_lng(lng + dlng * 0.65)));
+                if clear_of_water {
+                    let d = (dlat * dlat + dlng * dlng).sqrt().max(1e-5);
+                    mv_lat = dlat / d;
+                    mv_lng = dlng / d;
+                    used_local_intercept = true;
+                }
+            }
+            if !used_local_intercept && cidx >= 0 {
                 let (fl_lat, fl_lng) = self.ai.sample_direction(&self.grid, side, cidx as usize);
                 mv_lat = fl_lat;
                 mv_lng = fl_lng;
@@ -1923,8 +1951,6 @@ impl World {
                 mv_lat /= mag;
                 mv_lng /= mag;
 
-                let naval_allowed = self.ai.fields[side].naval_mode
-                    || (self.units.flags[i] & UNIT_FLAG_NAVAL_TRANSPORT) != 0;
                 let mut step = if at_sea {
                     naval_speed
                         * if kind == UNIT_KIND_AMPHIBIOUS {
@@ -1950,21 +1976,35 @@ impl World {
                     step *= 0.55;
                 }
 
-                // Attempt full step, then coast-slide along lat or lng if blocked
+                // Attempt full step, then coast-slide along lat or lng if blocked.
+                // If completely pinned against an indented shoreline whose forward water cell has
+                // a valid Dijkstra sea route, embark across the inlet instead of freezing forever.
                 let cand_lat = (lat + mv_lat * step).clamp(-84.5, 84.5);
                 let cand_lng = wrap_lng(lng + mv_lng * step);
+                let mut moved_to: Option<(f32, f32)> = None;
                 if self.can_unit_enter(cand_lat, cand_lng, side, naval_allowed) {
-                    self.units.lat[i] = cand_lat;
-                    self.units.lng[i] = cand_lng;
-                    if !self.is_land_at(cand_lat, cand_lng) {
+                    moved_to = Some((cand_lat, cand_lng));
+                } else if self.can_unit_enter(cand_lat, lng, side, naval_allowed) {
+                    moved_to = Some((cand_lat, lng));
+                } else if self.can_unit_enter(lat, cand_lng, side, naval_allowed) {
+                    moved_to = Some((lat, cand_lng));
+                } else if !naval_allowed
+                    && !self.is_land_at(cand_lat, cand_lng)
+                    && self
+                        .grid
+                        .cell_index(cand_lat, cand_lng)
+                        .is_some_and(|widx| self.ai.has_flow_at(&self.grid, side, widx))
+                {
+                    moved_to = Some((cand_lat, cand_lng));
+                }
+                if let Some((nlat, nlng)) = moved_to {
+                    self.units.lat[i] = nlat;
+                    self.units.lng[i] = nlng;
+                    if !self.is_land_at(nlat, nlng) {
                         self.units.flags[i] |= UNIT_FLAG_NAVAL_TRANSPORT;
-                    } else if at_sea {
+                    } else if at_sea || (self.units.flags[i] & UNIT_FLAG_NAVAL_TRANSPORT) != 0 {
                         self.units.flags[i] &= !UNIT_FLAG_NAVAL_TRANSPORT;
                     }
-                } else if self.can_unit_enter(cand_lat, lng, side, naval_allowed) {
-                    self.units.lat[i] = cand_lat;
-                } else if self.can_unit_enter(lat, cand_lng, side, naval_allowed) {
-                    self.units.lng[i] = cand_lng;
                 }
                 self.units.dir_lat[i] = mv_lat;
                 self.units.dir_lng[i] = mv_lng;
@@ -2065,25 +2105,8 @@ impl World {
             self.smooth_live_frontline();
         }
 
-        // 4. Emit aggregated Pocket Wipe callout when significant encircled forces collapse
-        if self.pocket_wipe_acc_men >= 2_000
-            && self.pocket_wipe_acc_n > 0
-            && self.tick.saturating_sub(self.last_pocket_event_tick) >= 90
-        {
-            let avg_lat = self.pocket_wipe_acc_lat / (self.pocket_wipe_acc_n as f32);
-            let avg_lng = self.pocket_wipe_acc_lng / (self.pocket_wipe_acc_n as f32);
-            self.events.extend_from_slice(&[
-                EVENT_POCKET_WIPE,
-                (avg_lng * 100.0).round() as i32,
-                (avg_lat * 100.0).round() as i32,
-                self.pocket_wipe_acc_men as i32,
-            ]);
-            self.last_pocket_event_tick = self.tick;
-            self.pocket_wipe_acc_men = 0;
-            self.pocket_wipe_acc_lat = 0.0;
-            self.pocket_wipe_acc_lng = 0.0;
-            self.pocket_wipe_acc_n = 0;
-        }
+        // 4. Emit per-pocket wipe callouts pinned directly at each collapsed pocket's centroid
+        self.flush_pocket_wipe_clusters();
 
         // 5. Bombs & Explosions MUST run while spatial grid indices (`cell_head` / `unit_next`)
         //    are still exact (before `consolidate` / `purge_dead` shrink `self.units`).
@@ -2112,6 +2135,107 @@ impl World {
         if self.tick.is_multiple_of(60) {
             self.update_war_phases();
             self.check_capitulations_and_victory();
+        }
+    }
+
+    /// Record encircled casualties into the closest same-side spatial pocket cluster
+    /// (radius <= 3.5 deg) weighted by manpower so unrelated pockets never average together.
+    fn record_pocket_loss(&mut self, side: u8, lat: f32, lng: f32, men: u32) {
+        if men == 0 {
+            return;
+        }
+        const MERGE_RADIUS_SQ: f32 = 3.5 * 3.5;
+        let mut best_idx: Option<usize> = None;
+        let mut best_dsq = MERGE_RADIUS_SQ;
+        for (idx, cl) in self.pocket_clusters.iter().enumerate() {
+            if cl.side != side {
+                continue;
+            }
+            let (clat, clng) = cl.center();
+            let dlat = lat - clat;
+            let dlng = wrap_lng_delta(lng - clng);
+            let dsq = dlat * dlat + dlng * dlng;
+            if dsq <= best_dsq {
+                best_dsq = dsq;
+                best_idx = Some(idx);
+            }
+        }
+        let w = men as f64;
+        if let Some(idx) = best_idx {
+            let cl = &mut self.pocket_clusters[idx];
+            cl.men = cl.men.saturating_add(men);
+            cl.weight_lat += (lat as f64) * w;
+            cl.weight_dlng += (wrap_lng_delta(lng - cl.anchor_lng) as f64) * w;
+            cl.last_tick = self.tick;
+            return;
+        }
+        if self.pocket_clusters.len() >= 16 {
+            // Evict the oldest small cluster so active major pockets remain tracked accurately.
+            if let Some((evict_idx, _)) = self
+                .pocket_clusters
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, c)| (c.men >= 2_000, c.last_tick))
+            {
+                self.pocket_clusters.swap_remove(evict_idx);
+            }
+        }
+        self.pocket_clusters.push(PocketCluster {
+            side,
+            men,
+            weight_lat: (lat as f64) * w,
+            weight_dlng: 0.0,
+            anchor_lng: lng,
+            first_tick: self.tick,
+            last_tick: self.tick,
+        });
+    }
+
+    fn flush_pocket_wipe_clusters(&mut self) {
+        if self.pocket_clusters.is_empty() {
+            return;
+        }
+        let tick = self.tick;
+        self.recent_pocket_emits
+            .retain(|&(t, _, _)| tick.saturating_sub(t) < 48);
+
+        let mut i = 0usize;
+        while i < self.pocket_clusters.len() {
+            let cl = self.pocket_clusters[i];
+            let idle = tick.saturating_sub(cl.last_tick);
+            let age = tick.saturating_sub(cl.first_tick);
+            if cl.men < 2_000 {
+                if idle >= 180 {
+                    self.pocket_clusters.swap_remove(i);
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            let ready = idle >= 10 || age >= 40 || cl.men >= 12_000;
+            if !ready {
+                i += 1;
+                continue;
+            }
+            let (clat, clng) = cl.center();
+            let cooling_nearby = self.recent_pocket_emits.iter().any(|&(_, elat, elng)| {
+                let dlat = clat - elat;
+                let dlng = wrap_lng_delta(clng - elng);
+                dlat * dlat + dlng * dlng <= 2.5 * 2.5
+            });
+            if cooling_nearby && idle < 60 {
+                i += 1;
+                continue;
+            }
+            self.events.extend_from_slice(&[
+                EVENT_POCKET_WIPE,
+                (clng * 100.0).round() as i32,
+                (clat * 100.0).round() as i32,
+                cl.men as i32,
+            ]);
+            self.last_pocket_event_tick = tick;
+            self.recent_pocket_emits.push((tick, clat, clng));
+            self.pocket_clusters.swap_remove(i);
         }
     }
 
@@ -3107,15 +3231,9 @@ impl World {
                 if (comp_mask & self.pending_settle_mask) == comp_mask {
                     // Self-healing safety: re-emit once if still unsettled after 180 ticks.
                     let mut stale = true;
-                    for (s, &since) in self
-                        .pending_settle_tick
-                        .iter()
-                        .enumerate()
-                        .take(side_limit)
+                    for (s, &since) in self.pending_settle_tick.iter().enumerate().take(side_limit)
                     {
-                        if (comp_mask & (1u8 << s)) != 0
-                            && self.tick.saturating_sub(since) < 180
-                        {
+                        if (comp_mask & (1u8 << s)) != 0 && self.tick.saturating_sub(since) < 180 {
                             stale = false;
                             break;
                         }
@@ -3192,12 +3310,8 @@ impl World {
                             *slot = self.tick;
                         }
                     }
-                    self.events.extend_from_slice(&[
-                        EVENT_SIDE_WAR_END,
-                        2,
-                        -1,
-                        comp_mask as i32,
-                    ]);
+                    self.events
+                        .extend_from_slice(&[EVENT_SIDE_WAR_END, 2, -1, comp_mask as i32]);
                 }
             }
             return;
@@ -3316,6 +3430,10 @@ impl World {
         }
         self.bombs.retain(|b| {
             let s = b.side as usize;
+            s >= MAX_SIDES || (side_mask & (1u8 << s)) == 0
+        });
+        self.pocket_clusters.retain(|cl| {
+            let s = cl.side as usize;
             s >= MAX_SIDES || (side_mask & (1u8 << s)) == 0
         });
 
@@ -3844,9 +3962,11 @@ mod tests {
         w.add_city(45 * 200 + 40, 3, 1_000_000, true);
         w.add_city(45 * 200 + 160, 4, 1_000_000, true);
         let (lat1, lng1) = w.grid.cell_center(45 * 200 + 20);
-        w.units.spawn(lat1, lng1, 1, 0, 1000, 1000.0, 100.0, false, 0);
+        w.units
+            .spawn(lat1, lng1, 1, 0, 1000, 1000.0, 100.0, false, 0);
         let (lat4, lng4) = w.grid.cell_center(45 * 200 + 160);
-        w.units.spawn(lat4, lng4, 4, 1, 1000, 1000.0, 100.0, false, 0);
+        w.units
+            .spawn(lat4, lng4, 4, 1, 1000, 1000.0, 100.0, false, 0);
         w.finalize_init();
 
         // Ally 3 occupies x=50..88 of country 2, leaving a 60-cell unoccupied mainland
@@ -4053,6 +4173,120 @@ mod tests {
                 .iter()
                 .any(|e| e[0] == EVENT_SIDE_WAR_END && e[3] == 0b0011),
             "EVENT_SIDE_WAR_END must survive subsequent step_ticks(1) calls until drained"
+        );
+    }
+
+    #[test]
+    fn pocket_wipe_clusters_report_separate_exact_locations() {
+        let mut w = World::new(120, 60, 0.25, 42);
+        w.tick = 100;
+        // Two distant simultaneous pockets on the same side (Chihuahua/Sonora vs Louisiana)
+        w.record_pocket_loss(1, 26.2, -108.4, 1_400);
+        w.record_pocket_loss(1, 26.4, -108.1, 1_200);
+        w.record_pocket_loss(1, 30.1, -90.2, 2_500);
+        // Also an unrelated pocket from a concurrent war on side 3 in Europe
+        w.record_pocket_loss(3, 48.5, 16.3, 3_000);
+
+        w.tick = 112; // past idle flush threshold (>= 10 ticks)
+        w.flush_pocket_wipe_clusters();
+
+        let wipes: Vec<(f32, f32, i32)> = w
+            .events
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|e| e[0] == EVENT_POCKET_WIPE)
+            .map(|e| (e[2] as f32 / 100.0, e[1] as f32 / 100.0, e[3]))
+            .collect();
+        assert_eq!(
+            wipes.len(),
+            3,
+            "each distant pocket must emit separately: {wipes:?}"
+        );
+        assert!(
+            wipes.iter().any(|&(lat, lng, men)| (lat - 26.3).abs() < 0.3
+                && (lng - (-108.26)).abs() < 0.3
+                && men == 2_600),
+            "west Mexico pocket centered on actual kills: {wipes:?}"
+        );
+        assert!(
+            wipes.iter().any(|&(lat, lng, men)| (lat - 30.1).abs() < 0.2
+                && (lng - (-90.2)).abs() < 0.2
+                && men == 2_500),
+            "Louisiana pocket centered on actual kills: {wipes:?}"
+        );
+        assert!(
+            wipes.iter().any(|&(lat, lng, men)| (lat - 48.5).abs() < 0.2
+                && (lng - 16.3).abs() < 0.2
+                && men == 3_000),
+            "concurrent war pocket never averaged with Americas: {wipes:?}"
+        );
+    }
+
+    #[test]
+    fn narrow_coastal_strait_enables_sea_crossing_even_with_mainland_front() {
+        let mut w = World::new(120, 60, 0.25, 99);
+        // Mainland dry-land frontier: country 1 at x=12..24, country 2 at x=24..36, y=12..28
+        for y in 12..28 {
+            for x in 12..24 {
+                let idx = y * 120 + x;
+                w.grid.flags[idx] = FLAG_LAND | FLAG_WARZONE;
+                w.grid.owner[idx] = 1;
+                w.grid.sovereign[idx] = 1;
+            }
+            for x in 24..36 {
+                let idx = y * 120 + x;
+                w.grid.flags[idx] = FLAG_LAND | FLAG_WARZONE;
+                w.grid.owner[idx] = 2;
+                w.grid.sovereign[idx] = 2;
+            }
+        }
+        // Separate friendly coast at x=56..58 (coarse cx=14) facing tiny hostile island at x=61..63 (coarse cx=15)
+        // separated by a 3-fine-cell water strait (x=58, 59, 60).
+        for y in 20..24 {
+            for x in 56..58 {
+                let idx = y * 120 + x;
+                w.grid.flags[idx] = FLAG_LAND | FLAG_WARZONE;
+                w.grid.owner[idx] = 1;
+                w.grid.sovereign[idx] = 1;
+            }
+            for x in 61..63 {
+                let idx = y * 120 + x;
+                w.grid.flags[idx] = FLAG_LAND | FLAG_WARZONE;
+                w.grid.owner[idx] = 2;
+                w.grid.sovereign[idx] = 2;
+            }
+        }
+        w.set_country(1, 0, 0, 0, 0, 0.0, 0.0, 1_000_000.0, 200);
+        w.set_country(2, 1, 0, 0, 0, 0.0, 0.0, 1_000_000.0, 200);
+        w.set_hostile(0, 1, true);
+        w.add_city(20 * 120 + 16, 1, 500_000, true);
+        w.add_city(20 * 120 + 30, 2, 500_000, true);
+        w.finalize_init();
+
+        assert!(
+            w.grid.coarse_pair_has_land_bridge(5, 5, 6, 5, 1, 0),
+            "mainland border must register as a dry-land bridge"
+        );
+        assert!(
+            !w.grid.coarse_pair_has_land_bridge(14, 5, 15, 5, 1, 0),
+            "3-cell water strait must NOT pose as a dry-land bridge"
+        );
+
+        w.rebuild_all_flow_fields();
+        assert!(
+            !w.ai.fields[0].naval_mode,
+            "mainland front keeps pure naval_mode false"
+        );
+        let shore_idx = 21 * 120 + 57;
+        assert!(
+            w.ai.wants_sea_crossing(&w.grid, 0, shore_idx),
+            "isolated shore facing hostile island across strait must allow sea crossing"
+        );
+        let (fl_lat, fl_lng) = w.ai.sample_direction(&w.grid, 0, shore_idx);
+        assert!(
+            fl_lng > 0.0 && fl_lat.abs() < 0.5,
+            "shore flow vector must point east across the strait toward the island: ({fl_lat}, {fl_lng})"
         );
     }
 }

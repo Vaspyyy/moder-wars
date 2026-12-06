@@ -1122,6 +1122,28 @@ function linkProgram(
 	return prog;
 }
 
+const PUPPET_TONE_SHIFTS = [-10, 8, 15] as const;
+
+/**
+ * Derive a puppet nation's map RGB very close to its sovereign root overlord (88% master,
+ * 12% puppet original) with a subtle deterministic shade shift so adjacent subjects of the
+ * same empire remain visually distinct while clearly belonging to the same bloc.
+ */
+export function computePuppetRgba(
+	puppetRgba: number[],
+	masterRgba: number[],
+	puppetId: number,
+): [number, number, number, number] {
+	const shift = PUPPET_TONE_SHIFTS[Math.abs(puppetId | 0) % 3];
+	const clamp = (v: number) => Math.min(255, Math.max(0, Math.round(v)));
+	return [
+		clamp(masterRgba[0] * 0.88 + puppetRgba[0] * 0.12 + shift),
+		clamp(masterRgba[1] * 0.88 + puppetRgba[1] * 0.12 + shift),
+		clamp(masterRgba[2] * 0.88 + puppetRgba[2] * 0.12 + shift),
+		1,
+	];
+}
+
 function parseColorRgba(color: string): [number, number, number, number] {
 	const m = color?.match(/[\d.]+/g);
 	if (!m || m.length < 3) return [180, 180, 180, 255];
@@ -1204,7 +1226,10 @@ export class WebGLMapRenderer {
 	private lastClusterZoomBucket = Number.NaN;
 	private unitsNeedUpload = false;
 	private diplomacyOverlords: Map<number, number> | null = null;
-	private lastCountryMetaById = new Map<number, { rgba?: number[] }>();
+	private lastCountryMetaById = new Map<
+		number,
+		{ rgba?: number[]; overlordId?: number | null }
+	>();
 	private fxCount = 0;
 	private fxCapacityFloats = 0;
 	private fxScratch = new Float32Array(4096 * 4);
@@ -1448,24 +1473,65 @@ export class WebGLMapRenderer {
 			this.diplomacyOverlords = next;
 		}
 		if (this.lastCountryMetaById.size > 0) {
+			const row1Off = MAX_COUNTRIES * 4;
 			const row4Off = MAX_COUNTRIES * 16;
 			this.paletteData.fill(0, row4Off, row4Off + MAX_COUNTRIES * 4);
-			for (const [id] of this.lastCountryMetaById) {
+			for (const [id, meta] of this.lastCountryMetaById) {
 				if (id <= 0 || id >= MAX_COUNTRIES) continue;
-				const oid = this.diplomacyOverlords?.get(id) || 0;
-				if (oid > 0) {
-					const ov = this.lastCountryMetaById.get(oid);
-					const ovRgba = ov?.rgba || [180, 180, 180, 1];
-					const [oar, oag, oab] = atlasColor(ovRgba[0], ovRgba[1], ovRgba[2]);
-					const o4 = row4Off + id * 4;
-					this.paletteData[o4] = oar;
-					this.paletteData[o4 + 1] = oag;
-					this.paletteData[o4 + 2] = oab;
-					this.paletteData[o4 + 3] = 255;
+				const rootOid = this._resolveRootOverlordId(id, null);
+				const baseRgba = meta.rgba || [150, 150, 150, 1];
+				let tinted = baseRgba;
+				if (rootOid > 0) {
+					const ov = this.lastCountryMetaById.get(rootOid);
+					if (ov?.rgba) {
+						tinted = computePuppetRgba(baseRgba, ov.rgba, id);
+						const [oar, oag, oab] = atlasColor(
+							ov.rgba[0],
+							ov.rgba[1],
+							ov.rgba[2],
+						);
+						const o4 = row4Off + id * 4;
+						this.paletteData[o4] = oar;
+						this.paletteData[o4 + 1] = oag;
+						this.paletteData[o4 + 2] = oab;
+						this.paletteData[o4 + 3] = 255;
+					}
 				}
+				const [ar, ag, ab] = atlasColor(tinted[0], tinted[1], tinted[2]);
+				const o0 = id * 4;
+				this.paletteData[o0] = ar;
+				this.paletteData[o0 + 1] = ag;
+				this.paletteData[o0 + 2] = ab;
+				this.paletteData[o0 + 3] = 255;
+				const o1 = row1Off + id * 4;
+				this.paletteData[o1] = Math.min(255, Math.round(ar * 0.78 + 56));
+				this.paletteData[o1 + 1] = Math.min(255, Math.round(ag * 0.78 + 56));
+				this.paletteData[o1 + 2] = Math.min(255, Math.round(ab * 0.78 + 56));
+				this.paletteData[o1 + 3] = 255;
 			}
 			this.paletteDirty = true;
 		}
+	}
+
+	private _resolveRootOverlordId(
+		countryId: number,
+		countryMetadata: Array<{ id?: number; overlordId?: number } | null> | null,
+	): number {
+		let cur = countryId | 0;
+		if (cur <= 0) return 0;
+		let root = 0;
+		const seen = new Set<number>([cur]);
+		for (let hop = 0; hop < 32; hop++) {
+			const m =
+				this.lastCountryMetaById.get(cur) || countryMetadata?.[cur - 1] || null;
+			const next =
+				(this.diplomacyOverlords?.get(cur) || m?.overlordId || 0) | 0;
+			if (next <= 0 || next === cur || seen.has(next)) break;
+			seen.add(next);
+			root = next;
+			cur = next;
+		}
+		return root;
 	}
 
 	/** Return active puppet overlord ID recorded in Diplomacy overlay, if any. */
@@ -1530,8 +1596,10 @@ export class WebGLMapRenderer {
 		for (const meta of countryMetadata) {
 			if (!meta?.id || meta.id <= 0 || meta.id >= MAX_COUNTRIES) continue;
 			const id = meta.id;
-			const effectiveOverlordId =
-				meta.overlordId || this.diplomacyOverlords?.get(id) || 0;
+			const effectiveOverlordId = this._resolveRootOverlordId(
+				id,
+				countryMetadata,
+			);
 			let rgba = meta.rgba || [150, 150, 150, 1];
 			if (allianceViewEnabled && allianceKeyById && allianceColorByRoot) {
 				const root = allianceKeyById[id] || id;
@@ -1541,12 +1609,7 @@ export class WebGLMapRenderer {
 					this.lastCountryMetaById.get(effectiveOverlordId) ||
 					countryMetadata[effectiveOverlordId - 1];
 				if (ov?.rgba) {
-					rgba = [
-						Math.round(ov.rgba[0] * 0.75 + rgba[0] * 0.25),
-						Math.round(ov.rgba[1] * 0.75 + rgba[1] * 0.25),
-						Math.round(ov.rgba[2] * 0.75 + rgba[2] * 0.25),
-						1,
-					];
+					rgba = computePuppetRgba(rgba, ov.rgba, id);
 				}
 			}
 

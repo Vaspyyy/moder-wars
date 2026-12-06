@@ -36,50 +36,137 @@ export function buffButtonContent(label, hiddenLabel = null) {
 }
 
 export function createInspectors(runtime) {
+	function formatSideShortName(idx) {
+		const raw =
+			typeof runtime.getSideDisplayName === "function"
+				? runtime.getSideDisplayName(idx)
+				: "";
+		if (raw && !/^Side\s+[A-H]$/i.test(raw)) return raw;
+		const list = runtime.sides?.[idx] || [];
+		if (list.length === 1)
+			return list[0].name || `Side ${String.fromCharCode(65 + idx)}`;
+		if (list.length > 1) return `${list[0].name} +${list.length - 1}`;
+		return `Side ${String.fromCharCode(65 + idx)}`;
+	}
+
+	function resolveSideAccent(idx) {
+		const raw = runtime.sideColors?.[idx];
+		if (!raw) return "#c4a666";
+		return runtime.rgbaRe ? raw.replace(runtime.rgbaRe, "1)") : raw;
+	}
+
 	function openInspector(id) {
 		runtime.editingCountryId = id;
 		const meta = runtime.countryMetadata[id - 1];
 		if (!meta) return;
 
 		const isWar = runtime.gameState === "SIMULATING";
+		const isEditor =
+			runtime.gameMode === "EDITOR" ||
+			runtime.gameMode === "EDITOR_TEST" ||
+			Boolean(runtime.godModeActive);
 		const _isNeutral = !runtime.sides.flat().some((c) => c.id === id);
 
-		// Toggle editor-only fields, but keep the Combat Buff section visible even in war
+		// Toggle editor-only fields, keeping the collapsible drawers available in all modes
 		const buffSection = document.getElementById("buff-editor-section");
 		/** @type {NodeListOf<HTMLElement>} */ (
 			document.querySelectorAll("#country-inspector .editor-only")
-		).forEach((el) => {
-			if (el === buffSection) return; // handle buff separately
-			el.style.display = isWar ? "none" : "block";
+		).forEach((node) => {
+			if (node === buffSection) return;
+			node.style.display = isEditor && !isWar ? "block" : "none";
 		});
 		if (buffSection) {
-			buffSection.style.display = "block";
+			buffSection.style.display = "flex";
 		}
 
+		// Keep secondary diplomacy/sandbox drawers collapsed in spectator play for clarity
+		const diplomacyDrawer = /** @type {HTMLDetailsElement | null} */ (
+			document.getElementById("inspector-diplomacy-drawer")
+		);
+		const sandboxDrawer = /** @type {HTMLDetailsElement | null} */ (
+			document.getElementById("inspector-sandbox-drawer")
+		);
+		if (diplomacyDrawer) diplomacyDrawer.open = isEditor;
+		if (sandboxDrawer) sandboxDrawer.open = isEditor;
+
+		const effectiveOverlordId =
+			(runtime.puppetOverlords instanceof Map
+				? runtime.puppetOverlords.get(id)
+				: 0) ||
+			meta.overlordId ||
+			0;
 		const vassalStatusDisplay = document.getElementById(
 			"vassal-status-display",
 		);
-		if (vassalStatusDisplay) {
-			if (meta.overlordId) {
-				vassalStatusDisplay.style.display = "block";
-				const oMeta = runtime.countryMetadata[meta.overlordId - 1];
-				document.getElementById("overlord-name-disp").innerText = oMeta
-					? oMeta.name
-					: "Unknown";
+		const overlordBtn = document.getElementById("overlord-name-disp");
+		if (vassalStatusDisplay && overlordBtn) {
+			if (effectiveOverlordId > 0 && effectiveOverlordId !== id) {
+				vassalStatusDisplay.style.display = "flex";
+				const oMeta = runtime.countryMetadata[effectiveOverlordId - 1];
+				overlordBtn.textContent = oMeta ? oMeta.name : "Unknown";
+				overlordBtn.onclick = () => openInspector(effectiveOverlordId);
 			} else {
 				vassalStatusDisplay.style.display = "none";
+				overlordBtn.onclick = null;
+			}
+		}
+
+		const clearOverlordBtn = document.getElementById("clear-overlord-btn");
+		if (clearOverlordBtn) {
+			clearOverlordBtn.style.display =
+				effectiveOverlordId > 0 && effectiveOverlordId !== id
+					? "inline-flex"
+					: "none";
+		}
+
+		const directSubjects = (runtime.countryMetadata || []).filter((m) => {
+			if (!m || m.id === id) return false;
+			const ov =
+				(runtime.puppetOverlords instanceof Map
+					? runtime.puppetOverlords.get(m.id)
+					: 0) ||
+				m.overlordId ||
+				0;
+			return ov === id;
+		});
+		const subjectsDisplay = document.getElementById(
+			"inspector-subjects-display",
+		);
+		const subjectsListEl = document.getElementById("inspector-subjects-list");
+		if (subjectsDisplay && subjectsListEl) {
+			if (directSubjects.length > 0) {
+				const lead = directSubjects
+					.slice(0, 3)
+					.map((m) => m.name)
+					.join(", ");
+				const extra =
+					directSubjects.length > 3 ? ` +${directSubjects.length - 3}` : "";
+				subjectsListEl.textContent = `${lead}${extra}`;
+				subjectsDisplay.style.display = "flex";
+			} else {
+				subjectsDisplay.style.display = "none";
 			}
 		}
 
 		const recruitmentDiv = document.getElementById("mid-war-recruitment");
+		const recruitmentTitle = document.getElementById(
+			"mid-war-recruitment-title",
+		);
 		const vassalizeBtn = document.getElementById("vassalize-btn");
 		const exitConflictBtn = document.getElementById("exit-conflict-btn");
 		if (recruitmentDiv) {
-			if (isWar) {
+			const populatedSides = runtime.sides
+				.map((s, idx) => ({ idx, count: s?.length || 0 }))
+				.filter((s) => s.count > 0);
+			if (isWar && populatedSides.length > 0) {
 				const currentSideIdx = runtime.sides.findIndex((s) =>
 					s.some((c) => c.id === id),
 				);
 				recruitmentDiv.style.display = "block";
+				if (recruitmentTitle) {
+					recruitmentTitle.textContent =
+						currentSideIdx !== -1 ? "Switch Side or Exit" : "Join Active War";
+				}
 
 				if (exitConflictBtn) {
 					if (currentSideIdx !== -1) {
@@ -100,76 +187,120 @@ export function createInspectors(runtime) {
 				const btnContainer = document.getElementById("recruit-sides-btns");
 				btnContainer.replaceChildren();
 
-				runtime.sides.forEach((_side, idx) => {
+				const buildSideJoinButton = (idx) => {
 					const isCurrentSide = currentSideIdx === idx;
+					const sideName = formatSideShortName(idx);
+					const accent = resolveSideAccent(idx);
 					const btn = document.createElement("button");
-					btn.className = "mini-btn";
-					const sideLabel = String.fromCharCode(65 + idx);
-					btn.innerText = isCurrentSide
-						? `ON SIDE ${sideLabel}`
-						: `JOIN SIDE ${sideLabel}`;
-					btn.style.background = runtime.sideColors[idx].replace(
-						runtime.rgbaRe,
-						"1)",
-					);
-					btn.style.padding = "8px 12px";
-					btn.style.fontSize = "10px";
-					btn.style.fontWeight = "900";
-					btn.style.opacity = isCurrentSide ? "0.4" : "1";
+					btn.type = "button";
+					btn.className = `inspector-join-btn${isCurrentSide ? " is-current" : ""}`;
+					btn.style.borderLeftColor = accent;
 					btn.disabled = isCurrentSide;
-
-					if (!isCurrentSide) {
+					btn.title = isCurrentSide
+						? `Currently fighting with ${sideName}`
+						: `Join ${sideName} (Side ${String.fromCharCode(65 + idx)})`;
+					const dot = el("span", { className: "inspector-side-dot" });
+					dot.style.background = accent;
+					const label = el("span", {
+						className: "inspector-join-label",
+						text: isCurrentSide ? sideName : `Join ${sideName}`,
+					});
+					btn.append(dot, label);
+					if (isCurrentSide) {
+						btn.append(
+							el("span", { className: "inspector-current-tag", text: "IN" }),
+						);
+					} else {
 						btn.onclick = () => {
 							runtime.recruitNeutralMidWar(id, idx);
 							runtime.countryInspector.style.display = "none";
 						};
 					}
-					btnContainer.appendChild(btn);
-				});
+					return btn;
+				};
 
-				// "Join New Side" — neutral country declares war on ALL sides as a new independent faction
+				const activeWars =
+					typeof runtime.liveWorld?.getActiveWars === "function"
+						? runtime.liveWorld.getActiveWars()
+						: [];
+				const groupedSideSet = new Set();
+				for (const w of activeWars) {
+					const validSides = (w.sideIndices || []).filter(
+						(s) => (runtime.sides?.[s]?.length || 0) > 0,
+					);
+					if (validSides.length === 0) continue;
+					const group = el("div", { className: "inspector-war-group" });
+					group.append(
+						el("div", {
+							className: "inspector-war-group-title",
+							text: w.name || validSides.map(formatSideShortName).join(" vs "),
+						}),
+					);
+					const row = el("div", { className: "inspector-war-group-row" });
+					for (const sIdx of validSides) {
+						groupedSideSet.add(sIdx);
+						row.append(buildSideJoinButton(sIdx));
+					}
+					group.append(row);
+					btnContainer.append(group);
+				}
+
+				const ungrouped = populatedSides.filter(
+					(s) => !groupedSideSet.has(s.idx),
+				);
+				if (ungrouped.length > 0) {
+					const group = el("div", { className: "inspector-war-group" });
+					if (groupedSideSet.size > 0) {
+						group.append(
+							el("div", {
+								className: "inspector-war-group-title",
+								text: "Other Factions",
+							}),
+						);
+					}
+					const row = el("div", { className: "inspector-war-group-row" });
+					for (const s of ungrouped) {
+						row.append(buildSideJoinButton(s.idx));
+					}
+					group.append(row);
+					btnContainer.append(group);
+				}
+
+				// Keep "Independent Side (War on All)" subtle & only offered in Sandbox/Editor
+				// or classic non-live-world wars so spectator play stays clean and intentional.
 				if (
 					currentSideIdx === -1 &&
 					_isNeutral &&
-					runtime.sides.length < runtime.MAX_SIDES
+					runtime.sides.length < runtime.MAX_SIDES &&
+					(isEditor || activeWars.length === 0)
 				) {
 					const newSideBtn = document.createElement("button");
-					newSideBtn.className = "mini-btn";
-					newSideBtn.innerText = "JOIN NEW SIDE";
-					newSideBtn.style.background = "#ff4500";
-					newSideBtn.style.padding = "8px 12px";
-					newSideBtn.style.fontSize = "10px";
-					newSideBtn.style.fontWeight = "900";
-					newSideBtn.style.width = "100%";
-					newSideBtn.style.marginTop = "4px";
+					newSideBtn.type = "button";
+					newSideBtn.className = "mini-btn inspector-new-side-btn";
+					newSideBtn.textContent = "Join as Independent Faction";
 					newSideBtn.title =
-						"Declare war on ALL existing sides as an independent faction";
+						"Declare war on all existing sides as a new independent faction";
 					newSideBtn.onclick = () => {
 						runtime.recruitNewSideMidWar(id);
 						runtime.countryInspector.style.display = "none";
 					};
-					btnContainer.appendChild(newSideBtn);
+					btnContainer.append(newSideBtn);
 				}
 
-				// Vassalization Logic: Check if target can be vassalized
-				// Requires enough territory taken by a side
+				// Vassalization Logic: available when >50% of territory is occupied
 				vassalizeBtn.style.display = "none";
 				const stats = runtime.latestCountryStats.get(id);
 				if (stats) {
-					const initial = meta.initialCells || stats.controlled + 100; // fallback if war just started
+					const initial = meta.initialCells || stats.controlled + 100;
 					const controlPct = stats.controlled / initial;
 
-					// If more than 50% territory taken, show vassalize button for the leading side
 					if (controlPct < 0.5) {
 						vassalizeBtn.style.display = "block";
 						vassalizeBtn.onclick = () =>
 							runtime.editSimulation(() => {
-								// Find the side that occupies the most of this country
 								let bestSideIdx = 0;
-
 								const sideOccs = new Array(runtime.sides.length).fill(0);
 
-								// Sample grid to find dominant occupier
 								for (let i = 0; i < runtime.worldControlMap.length; i += 50) {
 									if (
 										runtime.worldControlMap[i] === id &&
@@ -187,6 +318,16 @@ export function createInspectors(runtime) {
 								const liveMeta = runtime.countryMetadata[id - 1];
 								if (overlord && liveMeta) {
 									liveMeta.overlordId = overlord.id;
+									if (runtime.puppetOverlords instanceof Map) {
+										runtime.puppetOverlords.set(id, overlord.id);
+									}
+									runtime.markAllianceCacheDirty?.();
+									runtime.influenceLayer?.setDiplomacyOverlay?.(
+										runtime.puppetOverlords,
+									);
+									runtime.influenceLayer?._glRenderer?.setDiplomacyOverlay?.(
+										runtime.puppetOverlords,
+									);
 									runtime.recruitNeutralMidWar(id, bestSideIdx);
 									runtime.countryInspector.style.display = "none";
 								}
@@ -199,8 +340,8 @@ export function createInspectors(runtime) {
 		}
 
 		// Render current allies
+		const allies = Array.isArray(meta.allies) ? meta.allies : [];
 		if (runtime.allyList) {
-			const allies = Array.isArray(meta.allies) ? meta.allies : [];
 			if (!allies.length) {
 				runtime.allyList.replaceChildren(
 					el("span", { className: "ally-list-span", text: "No allies set." }),
@@ -214,6 +355,15 @@ export function createInspectors(runtime) {
 					);
 				runtime.allyList.replaceChildren(...items);
 			}
+		}
+
+		const dipHint = document.getElementById("inspector-diplomacy-hint");
+		if (dipHint) {
+			const parts = [];
+			if (directSubjects.length > 0)
+				parts.push(`${directSubjects.length} subj`);
+			if (allies.length > 0) parts.push(`${allies.length} ally`);
+			dipHint.textContent = parts.join(" · ");
 		}
 
 		const releasables = runtime.countryMetadata.filter(
@@ -243,17 +393,17 @@ export function createInspectors(runtime) {
 			"NATIONS",
 		);
 		runtime.inspectNameInput.value = inspectorDisplayName;
-		runtime.inspectNameInput.disabled = isWar;
+		runtime.inspectNameInput.disabled = !isEditor || isWar;
 		runtime.inspectColorSwatch.style.backgroundColor = meta.color;
 
 		// Initialize Buff button state for this country (visible + hidden)
+		const currentBuff = meta.buffState || "none";
+		const currentHidden = meta.hiddenBuffState || "none";
+		const bMeta =
+			runtime.BUFF_METADATA[currentBuff] || runtime.BUFF_METADATA.none;
+		const hMeta =
+			runtime.BUFF_METADATA[currentHidden] || runtime.BUFF_METADATA.none;
 		if (runtime.inspectBuffBtn) {
-			const currentBuff = meta.buffState || "none";
-			const currentHidden = meta.hiddenBuffState || "none";
-			const bMeta =
-				runtime.BUFF_METADATA[currentBuff] || runtime.BUFF_METADATA.none;
-			const hMeta =
-				runtime.BUFF_METADATA[currentHidden] || runtime.BUFF_METADATA.none;
 			runtime.inspectBuffBtn.replaceChildren(
 				...buffButtonContent(
 					bMeta.label,
@@ -263,14 +413,26 @@ export function createInspectors(runtime) {
 			runtime.inspectBuffBtn.style.background = bMeta.color;
 			runtime.inspectBuffBtn.style.color = bMeta.textColor;
 		}
+		const sandboxHint = document.getElementById("inspector-sandbox-hint");
+		if (sandboxHint) {
+			sandboxHint.textContent = currentBuff !== "none" ? bMeta.label : "";
+		}
 
-		// Reset file input and update flag preview
+		// Reset file input and update both header & editor flag previews
 		runtime.inspectFlagInput.value = "";
+		const headerFlag = /** @type {HTMLImageElement | null} */ (
+			document.getElementById("inspect-header-flag")
+		);
 		if (meta.flagUrl) {
 			runtime.inspectFlagPreview.src = meta.flagUrl;
 			runtime.inspectFlagPreview.style.display = "block";
+			if (headerFlag) {
+				headerFlag.src = meta.flagUrl;
+				headerFlag.style.display = "block";
+			}
 		} else {
 			runtime.inspectFlagPreview.style.display = "none";
+			if (headerFlag) headerFlag.style.display = "none";
 		}
 
 		// Convert current color to Hex for the picker
@@ -280,6 +442,8 @@ export function createInspectors(runtime) {
 		runtime.inspectColorPicker.value = hex;
 
 		const liveStatusBox = document.getElementById("inspector-live-status");
+		const liveBadgeEl = document.getElementById("inspector-status-badge");
+		const liveForceEl = document.getElementById("inspector-force-pill");
 		const liveMetaEl = document.getElementById("inspector-live-meta");
 		const liveSparkBtn = document.getElementById("inspect-spark-war-btn");
 		if (liveStatusBox && liveMetaEl && liveSparkBtn) {
@@ -291,40 +455,55 @@ export function createInspectors(runtime) {
 					runtime.gameState === "SIMULATING");
 			if (showLive) {
 				const info = runtime.liveWorld.getCountryLiveInfo(id);
-				const lines = [];
-				if (info?.war) {
-					lines.push(`At war: ${info.war.name}`);
-				} else if (info?.crisis) {
-					const other =
-						info.crisis.aggressorId === id
-							? info.crisis.targetName
-							: info.crisis.aggressorName;
-					lines.push(
-						`Border crisis vs ${other} (${Math.round(info.crisis.progress)}%)`,
-					);
-				} else {
-					lines.push("Status: At peace");
+				const details = [];
+				if (liveBadgeEl) {
+					liveBadgeEl.classList.remove("is-war", "is-crisis", "is-peace");
+					if (info?.war) {
+						liveBadgeEl.textContent = "At War";
+						liveBadgeEl.classList.add("is-war");
+						details.push(info.war.name);
+					} else if (info?.crisis) {
+						liveBadgeEl.textContent = `Crisis ${Math.round(info.crisis.progress)}%`;
+						liveBadgeEl.classList.add("is-crisis");
+						const other =
+							info.crisis.aggressorId === id
+								? info.crisis.targetName
+								: info.crisis.aggressorName;
+						details.push(`Border friction with ${other}`);
+					} else {
+						liveBadgeEl.textContent = "At Peace";
+						liveBadgeEl.classList.add("is-peace");
+					}
 				}
-				if (info?.standingPersonnel > 0 && !info?.war) {
-					const k =
-						info.standingPersonnel >= 1_000_000
-							? `${(info.standingPersonnel / 1_000_000).toFixed(2)}M`
-							: `${Math.round(info.standingPersonnel / 1_000)}K`;
-					lines.push(`Mobilizable force: ~${k}`);
+				if (liveForceEl) {
+					if (info?.standingPersonnel > 0 && !info?.war) {
+						const k =
+							info.standingPersonnel >= 1_000_000
+								? `${(info.standingPersonnel / 1_000_000).toFixed(2)}M`
+								: `${Math.round(info.standingPersonnel / 1_000)}K`;
+						liveForceEl.textContent = `~${k} troops`;
+						liveForceEl.style.display = "inline";
+					} else {
+						liveForceEl.textContent = "";
+						liveForceEl.style.display = "none";
+					}
 				}
 				if (info?.truces?.length) {
 					const top = info.truces
 						.slice(0, 2)
 						.map((t) => `${t.otherName} (${t.daysLeft}d)`)
 						.join(", ");
-					lines.push(`Truces: ${top}`);
+					details.push(`Truce: ${top}`);
 				} else if (info?.recoveringDays > 0) {
-					lines.push(`Post-war recovery: ${info.recoveringDays}d`);
+					details.push(`Recovering: ${info.recoveringDays}d`);
 				}
-				liveMetaEl.textContent = lines.join(" · ");
+				liveMetaEl.textContent = details.join(" · ");
+				liveMetaEl.style.display = details.length > 0 ? "block" : "none";
+
 				const canSpark =
 					!info?.war &&
 					(runtime.liveWorld.getFreeSideSlots?.().length || 0) >= 2;
+				liveSparkBtn.textContent = `Spark War with ${inspectorDisplayName}`;
 				liveSparkBtn.style.display = canSpark ? "block" : "none";
 				liveSparkBtn.onclick = () => {
 					runtime.countryInspector.style.display = "none";

@@ -60,6 +60,224 @@ export const LIVE_WORLD_PACE_ORDER = Object.freeze([
 ]);
 
 /**
+ * Resolve the direct overlord ID of `countryId` from `puppetOverlords` or `countryMetadata`.
+ * @param {number} countryId
+ * @param {Array<{ id?: number, overlordId?: number | null } | null> | null | undefined} countryMetadata
+ * @param {Map<number, number> | null | undefined} [puppetOverlords]
+ * @returns {number}
+ */
+export function getDirectOverlordId(
+	countryId,
+	countryMetadata,
+	puppetOverlords = null,
+) {
+	const cid = countryId | 0;
+	if (cid <= 0) return 0;
+	const mapVal =
+		puppetOverlords instanceof Map ? puppetOverlords.get(cid) || 0 : 0;
+	const metaVal = countryMetadata?.[cid - 1]?.overlordId || 0;
+	const ov = (mapVal || metaVal) | 0;
+	return ov > 0 && ov !== cid ? ov : 0;
+}
+
+/**
+ * Walk vassalage pointers transitively (cycle-safe) to find the sovereign root overlord.
+ * Returns `countryId` itself if sovereign.
+ * @param {number} countryId
+ * @param {Array<{ id?: number, overlordId?: number | null } | null> | null | undefined} countryMetadata
+ * @param {Map<number, number> | null | undefined} [puppetOverlords]
+ * @returns {number}
+ */
+export function resolveRootOverlord(
+	countryId,
+	countryMetadata,
+	puppetOverlords = null,
+) {
+	let cur = countryId | 0;
+	if (cur <= 0) return 0;
+	const seen = new Set([cur]);
+	for (let hop = 0; hop < 32; hop++) {
+		const next = getDirectOverlordId(cur, countryMetadata, puppetOverlords);
+		if (next <= 0 || seen.has(next)) break;
+		seen.add(next);
+		cur = next;
+	}
+	return cur;
+}
+
+/**
+ * Build a `overlordId -> directSubjectIds[]` adjacency map.
+ * @param {Array<{ id?: number, overlordId?: number | null } | null> | null | undefined} countryMetadata
+ * @param {Map<number, number> | null | undefined} [puppetOverlords]
+ * @returns {Map<number, number[]>}
+ */
+function buildSubjectChildrenMap(countryMetadata, puppetOverlords = null) {
+	/** @type {Map<number, number[]>} */
+	const children = new Map();
+	const list = Array.isArray(countryMetadata) ? countryMetadata : [];
+	for (let i = 0; i < list.length; i++) {
+		const m = list[i];
+		if (!m) continue;
+		const id = (m.id || i + 1) | 0;
+		if (id <= 0) continue;
+		const ov = getDirectOverlordId(id, list, puppetOverlords);
+		if (ov <= 0) continue;
+		let arr = children.get(ov);
+		if (!arr) {
+			arr = [];
+			children.set(ov, arr);
+		}
+		arr.push(id);
+	}
+	if (puppetOverlords instanceof Map) {
+		for (const [rawId, rawOv] of puppetOverlords.entries()) {
+			const id = rawId | 0;
+			const ov = rawOv | 0;
+			if (id <= 0 || ov <= 0 || id === ov) continue;
+			let arr = children.get(ov);
+			if (!arr) {
+				arr = [];
+				children.set(ov, arr);
+			}
+			if (!arr.includes(id)) arr.push(id);
+		}
+	}
+	return children;
+}
+
+/**
+ * Collect all direct and transitive subject IDs under `rootId` (BFS, cycle-safe).
+ * @param {number} rootId
+ * @param {Map<number, number[]>} children
+ * @returns {number[]}
+ */
+function collectDescendants(rootId, children) {
+	const out = [];
+	const seen = new Set([rootId]);
+	const queue = [rootId];
+	for (let head = 0; head < queue.length; head++) {
+		const cur = queue[head];
+		const kids = children.get(cur);
+		if (!kids) continue;
+		for (const kid of kids) {
+			if (seen.has(kid)) continue;
+			seen.add(kid);
+			out.push(kid);
+			queue.push(kid);
+		}
+	}
+	return out;
+}
+
+/**
+ * Expand proposed war side rosters so masters automatically call in direct/transitive
+ * puppets, and attacked puppets automatically call in their sovereign master and sibling
+ * puppets. Never moves a country already assigned to an opposing side or active war, so
+ * explicit puppet independence wars keep loyal subjects with the master.
+ *
+ * @param {Array<Array<{ id: number, name?: string, color?: string, overlordId?: number | null }>>} sideLists
+ * @param {{ countryMetadata?: any[], puppetOverlords?: Map<number, number> | null, sides?: any[][] }} runtime
+ * @param {{ makeEntry?: (id: number) => any, ignoreActiveSides?: boolean }} [opts]
+ * @returns {{ sides: any[][], added: Array<{ id: number, sideIndex: number, sponsorId: number, role: "subject" | "overlord" }> }}
+ */
+export function expandPuppetCoalitions(sideLists, runtime, opts = {}) {
+	const metaList = Array.isArray(runtime?.countryMetadata)
+		? runtime.countryMetadata
+		: [];
+	const ovMap =
+		runtime?.puppetOverlords instanceof Map ? runtime.puppetOverlords : null;
+	const expanded = (sideLists || []).map((list) =>
+		Array.isArray(list) ? list.filter((c) => c?.id > 0).slice() : [],
+	);
+	/** @type {Array<{ id: number, sideIndex: number, sponsorId: number, role: "subject" | "overlord" }>} */
+	const added = [];
+	const children = buildSubjectChildrenMap(metaList, ovMap);
+	if (children.size === 0) return { sides: expanded, added };
+
+	const assigned = new Set();
+	if (!opts.ignoreActiveSides && Array.isArray(runtime?.sides)) {
+		for (const side of runtime.sides) {
+			for (const c of side || []) {
+				if (c?.id > 0) assigned.add(c.id | 0);
+			}
+		}
+	}
+	for (const list of expanded) {
+		for (const c of list) assigned.add(c.id | 0);
+	}
+
+	const toEntry = (id) => {
+		if (typeof opts.makeEntry === "function") {
+			const e = opts.makeEntry(id);
+			if (e) return e;
+		}
+		const m = metaList[id - 1];
+		return {
+			id,
+			name: m?.name || `Country ${id}`,
+			color: m?.color || "#888888",
+			role: "OFFENSE",
+			strategy: "BALANCED",
+			buffState: m?.buffState || "none",
+			overlordId: getDirectOverlordId(id, metaList, ovMap) || null,
+		};
+	};
+
+	const tryAdd = (id, sideIdx, sponsorId, role) => {
+		const cid = id | 0;
+		if (cid <= 0 || assigned.has(cid)) return false;
+		if (!metaList[cid - 1]) return false;
+		assigned.add(cid);
+		expanded[sideIdx].push(toEntry(cid));
+		added.push({ id: cid, sideIndex: sideIdx, sponsorId, role });
+		return true;
+	};
+
+	// Pass 1: Every listed country calls in its own direct & transitive subjects first.
+	for (let s = 0; s < expanded.length; s++) {
+		const seeds = expanded[s].slice();
+		for (const c of seeds) {
+			for (const subId of collectDescendants(c.id | 0, children)) {
+				tryAdd(subId, s, c.id | 0, "subject");
+			}
+		}
+	}
+
+	// Pass 2: Any listed puppet whose sovereign root overlord is still neutral calls in
+	// its root overlord (and remaining unassigned subjects of that overlord).
+	for (let s = 0; s < expanded.length; s++) {
+		const seeds = expanded[s].slice();
+		for (const c of seeds) {
+			const cid = c.id | 0;
+			const root = resolveRootOverlord(cid, metaList, ovMap);
+			if (root <= 0 || root === cid) continue;
+			if (assigned.has(root)) continue;
+			if (tryAdd(root, s, cid, "overlord")) {
+				for (const subId of collectDescendants(root, children)) {
+					tryAdd(subId, s, root, "subject");
+				}
+			}
+		}
+	}
+
+	return { sides: expanded, added };
+}
+
+/**
+ * Return neutral direct/transitive subject IDs (and neutral sovereign master + siblings if
+ * `countryId` is a puppet) that should automatically enter a war alongside `countryId`.
+ * @param {number} countryId
+ * @param {{ countryMetadata?: any[], puppetOverlords?: Map<number, number> | null, sides?: any[][] }} runtime
+ * @returns {number[]}
+ */
+export function collectRelatedPuppetIds(countryId, runtime) {
+	const cid = countryId | 0;
+	if (cid <= 0) return [];
+	const { added } = expandPuppetCoalitions([[{ id: cid }]], runtime);
+	return added.map((a) => a.id);
+}
+
+/**
  * Subtle rivalry weight hints on the Modern World 2026 map (`[isoA, isoB, weight, reason]`).
  * Pairs still obey all adjacency, truce, alliance, overlord, and recovery rules.
  * @type {readonly (readonly [string, string, number, string])[]}
@@ -304,10 +522,9 @@ export function createLiveWorld(runtime, hooks = {}) {
 		if (!mA || !mB) return false;
 		const ovMap =
 			runtime.puppetOverlords instanceof Map ? runtime.puppetOverlords : null;
-		const ovA = ovMap?.get(idA) || mA.overlordId || 0;
-		const ovB = ovMap?.get(idB) || mB.overlordId || 0;
-		if (ovA === idB || ovB === idA) return true;
-		if (ovA > 0 && ovA === ovB) return true;
+		const rootA = resolveRootOverlord(idA, runtime.countryMetadata, ovMap);
+		const rootB = resolveRootOverlord(idB, runtime.countryMetadata, ovMap);
+		if (rootA > 0 && rootA === rootB) return true;
 		if (Array.isArray(mA.allies) && mA.allies.includes(idB)) return true;
 		if (Array.isArray(mB.allies) && mB.allies.includes(idA)) return true;
 		return false;
@@ -316,8 +533,7 @@ export function createLiveWorld(runtime, hooks = {}) {
 	function isPuppet(id) {
 		const ovMap =
 			runtime.puppetOverlords instanceof Map ? runtime.puppetOverlords : null;
-		const ov = ovMap?.get(id) || metaOf(id)?.overlordId || 0;
-		return ov > 0 && ov !== id;
+		return getDirectOverlordId(id, runtime.countryMetadata, ovMap) > 0;
 	}
 
 	function hasActiveTruce(idA, idB) {

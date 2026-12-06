@@ -1,5 +1,6 @@
 // Dependencies are supplied by the application; this module does not import it.
 import { el } from "./dom.js";
+import { collectRelatedPuppetIds } from "./live-world.js";
 
 export function createCountryDiplomacy(runtime) {
 	function openReleaseModal(releaserId, sideIdx) {
@@ -93,6 +94,13 @@ export function createCountryDiplomacy(runtime) {
 		}
 
 		vassalMeta.overlordId = overlordId;
+		if (runtime.puppetOverlords instanceof Map) {
+			if (overlordId > 0) {
+				runtime.puppetOverlords.set(vassalId, overlordId);
+			} else {
+				runtime.puppetOverlords.delete(vassalId);
+			}
+		}
 
 		// Propagate to sides if active
 		runtime.sides
@@ -104,6 +112,13 @@ export function createCountryDiplomacy(runtime) {
 
 		const overlordMeta = runtime.countryMetadata[overlordId - 1];
 		runtime.statusText.innerText = `${vassalMeta.name} is now a vassal of ${overlordMeta ? overlordMeta.name : "Unknown"}`;
+
+		// Refresh puppet tint and diplomacy overlay immediately
+		runtime.markAllianceCacheDirty?.();
+		runtime.influenceLayer?.setDiplomacyOverlay?.(runtime.puppetOverlords);
+		runtime.influenceLayer?._glRenderer?.setDiplomacyOverlay?.(
+			runtime.puppetOverlords,
+		);
 
 		// Generate a dynamic half-and-half puppet flag for vassals created after game start
 		// (existing historical puppets keep their original flags unless re-vassalized through this function).
@@ -153,6 +168,9 @@ export function createCountryDiplomacy(runtime) {
 		runtime.rebuildHostilityMatrix();
 		runtime.activeSideIndex = newSideIdx;
 		runtime.activateCountryMidWar(newCountry, newSideIdx);
+		for (const relId of collectRelatedPuppetIds(id, runtime)) {
+			recruitNeutralMidWar(relId, newSideIdx, { skipPuppets: true });
+		}
 		runtime.reconcileOperationalAiLifecycle("new-side-joined");
 
 		runtime.updateSidesUI();
@@ -163,7 +181,7 @@ export function createCountryDiplomacy(runtime) {
 		runtime.playWarStartSound();
 	}
 
-	function recruitNeutralMidWar(id, sideIdx) {
+	function recruitNeutralMidWar(id, sideIdx, opts = {}) {
 		runtime.ensureSideInfluenceMaps(
 			Math.max(runtime.sides.length, sideIdx + 1),
 		);
@@ -264,6 +282,11 @@ export function createCountryDiplomacy(runtime) {
 		if (!runtime.sides[sideIdx]) runtime.sides[sideIdx] = [];
 		runtime.sides[sideIdx].push(newCountry);
 		runtime.activateCountryMidWar(newCountry, sideIdx);
+		if (!opts?.skipPuppets) {
+			for (const relId of collectRelatedPuppetIds(id, runtime)) {
+				recruitNeutralMidWar(relId, sideIdx, { skipPuppets: true });
+			}
+		}
 		runtime.reconcileOperationalAiLifecycle("country-joined-side");
 
 		runtime.updateSidesUI();

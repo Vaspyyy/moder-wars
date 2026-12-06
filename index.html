@@ -1183,96 +1183,121 @@
 
 
     <!-- Country Inspector -->
-    <div id="country-inspector" class="setup-panel" style="display: none">
-        <div class="country-inspector-div">
-            <label class="caps-hint">Nation Name</label>
-            <input type="text" id="inspect-name-input" placeholder="Nation Name">
-        </div>
-
-
-
-        <div id="mid-war-recruitment" style="display: none">
-            <label class="mid-war-recruitment-label" style="display: block">Mobilize Into Conflict</label>
-            <div id="recruit-sides-btns" style="display: flex">
-                <!-- Join Side buttons injected here -->
+    <div id="country-inspector" class="setup-panel nation-dossier" style="display: none">
+        <div class="inspector-header">
+            <div class="inspector-identity">
+                <span id="inspect-color-swatch" class="inspector-color-bar" aria-hidden="true"></span>
+                <img id="inspect-header-flag" class="inspector-header-flag" alt="" loading="lazy" decoding="async" style="display: none">
+                <div class="inspector-title-wrap">
+                    <span class="inspector-eyebrow">Nation Dossier</span>
+                    <input type="text" id="inspect-name-input" class="inspector-name-input" placeholder="Nation Name" aria-label="Nation Name">
+                </div>
             </div>
-            <button id="vassalize-btn" class="start-btn" style="display: none">FORCE VASSALIZATION</button>
-            <button id="exit-conflict-btn" class="start-btn" style="display: none">EXIT CONFLICT (ANNEX OCCUPIED)</button>
+            <button id="close-inspector-btn" class="inspector-close-btn" type="button" title="Close inspector" aria-label="Close inspector">&times;</button>
         </div>
 
-        <div class="country-inspector-div-2">
-            <div id="inspect-color-swatch"></div>
+        <div id="inspector-live-status" class="inspector-live-status" style="display: none">
+            <div class="inspector-status-row">
+                <span id="inspector-status-badge" class="inspector-status-badge">At Peace</span>
+                <span id="inspector-force-pill" class="inspector-force-pill"></span>
+            </div>
+            <div id="inspector-live-meta" class="inspector-live-meta"></div>
+            <button id="inspect-spark-war-btn" class="mini-btn inspector-spark-btn" type="button">Spark War</button>
+        </div>
 
-            <div class="editor-only country-inspector-div-3">
-                <label class="country-inspector-label" style="display: block">National Identity</label>
-                <div class="row-center-10" style="display: flex">
-                    <input type="color" id="inspect-color-picker">
-                    <div class="country-inspector-div-4" style="display: flex">
-                        <img id="inspect-flag-preview" alt="" loading="lazy" decoding="async" style="display: none">
-                        <div class="country-inspector-div-5" style="display: flex">
-                            <label class="country-inspector-label-2" style="display: block">Update Flag</label>
-                            <input type="file" id="inspect-flag-input" accept="image/*">
-                            <div class="gap-4" style="display: flex">
-                                <button id="inspect-fetch-flag-btn" class="mini-btn">Fetch Modern</button>
+        <div id="vassal-status-display" class="inspector-relation-chip" style="display: none">
+            <span class="inspector-relation-label">Vassal of</span>
+            <button id="overlord-name-disp" class="inspector-relation-link" type="button">None</button>
+        </div>
+        <div id="inspector-subjects-display" class="inspector-relation-chip" style="display: none">
+            <span class="inspector-relation-label">Subjects</span>
+            <span id="inspector-subjects-list" class="inspector-subjects-text"></span>
+        </div>
+
+        <div id="mid-war-recruitment" class="inspector-card" style="display: none">
+            <div class="inspector-card-title" id="mid-war-recruitment-title">Join Active Conflict</div>
+            <div id="recruit-sides-btns" class="inspector-war-groups">
+                <!-- War-grouped join buttons injected here -->
+            </div>
+            <div class="inspector-conflict-actions">
+                <button id="vassalize-btn" class="mini-btn inspector-action-warn" type="button" style="display: none">Force Vassalization</button>
+                <button id="exit-conflict-btn" class="mini-btn inspector-action-muted" type="button" style="display: none">Exit War (Keep Occupied)</button>
+            </div>
+        </div>
+
+        <div class="country-inspector-div-2 inspector-body">
+            <div class="editor-only inspector-card">
+                <div class="inspector-card-title">National Identity</div>
+                <div class="inspector-editor-row">
+                    <input type="color" id="inspect-color-picker" title="Territory color">
+                    <img id="inspect-flag-preview" alt="" loading="lazy" decoding="async" style="display: none">
+                    <div class="inspector-flag-actions">
+                        <label class="mini-btn inspector-file-btn" for="inspect-flag-input">Upload Flag</label>
+                        <input type="file" id="inspect-flag-input" class="inspector-file-hidden" accept="image/*">
+                        <button id="inspect-fetch-flag-btn" class="mini-btn" type="button">Fetch Modern</button>
+                    </div>
+                </div>
+                <div class="inspector-btn-grid">
+                    <button id="inspect-paint-btn" class="start-btn" type="button">Paint</button>
+                    <button id="inspect-annex-click-btn" class="start-btn" type="button">Annex Click</button>
+                </div>
+            </div>
+
+            <div id="buff-editor-section" class="editor-only inspector-drawers">
+                <details id="inspector-diplomacy-drawer" class="inspector-drawer">
+                    <summary class="inspector-drawer-summary">
+                        <span>Diplomacy &amp; Subjects</span>
+                        <span id="inspector-diplomacy-hint" class="inspector-drawer-hint"></span>
+                    </summary>
+                    <div class="inspector-drawer-body">
+                        <div id="inspector-release-container" style="display: none">
+                            <button id="inspect-release-btn" class="mini-btn inspector-full-btn" type="button">Release Subject...</button>
+                        </div>
+                        <div class="inspector-btn-row">
+                            <button id="set-overlord-btn" class="mini-btn" type="button" title="Click another nation on the map to make this country its puppet vassal">Make Puppet...</button>
+                            <button id="clear-overlord-btn" class="mini-btn" type="button" title="Remove puppet status and restore original color">Liberate</button>
+                        </div>
+                        <div id="ally-controls" class="inspector-subsection">
+                            <div class="inspector-sublabel">Alliances</div>
+                            <div id="ally-list" class="inspector-ally-list">
+                                <span class="ally-list-span">No allies set.</span>
+                            </div>
+                            <div class="inspector-btn-row">
+                                <button id="add-ally-btn" class="mini-btn" type="button" title="Click to enter ally-select mode, then click another country on the map to form a mutual alliance.">Add Ally</button>
+                                <button id="clear-allies-btn" class="mini-btn" type="button" title="Remove all alliances for this country.">Clear Allies</button>
                             </div>
                         </div>
                     </div>
-                </div>
-            </div>
+                </details>
 
-            <div class="editor-only stack-5" style="display: flex">
-                <button id="inspect-paint-btn" class="start-btn">PAINT</button>
-                <button id="inspect-annex-click-btn" class="start-btn">ANNEX CLICK</button>
-            </div>
-            <div class="editor-only stack-5" style="display: flex">
-            </div>
-
-            <div id="buff-editor-section" class="editor-only">
-                <label class="buff-editor-section-label" style="display: block">Combat Buff</label>
-                <button id="inspect-buff-btn" class="mini-btn">
-                    BUFF: NONE
-                </button>
-
-                <div id="inspector-live-status" class="inspector-live-status" style="display: none">
-                    <div id="inspector-live-meta" class="inspector-live-meta"></div>
-                    <button id="inspect-spark-war-btn" class="mini-btn inspector-spark-btn" type="button">Spark War with Nation</button>
-                </div>
-
-                <div id="vassal-status-display" style="display: none">
-                    Vassal of: <span id="overlord-name-disp">None</span>
-                </div>
-                <div id="inspector-release-container" style="display: none">
-                    <button id="inspect-release-btn" class="start-btn">RELEASE NATION...</button>
-                </div>
-                <div class="stack-5" style="display: flex">
-                    <button id="set-overlord-btn" class="mini-btn" title="Set as puppet vassal">Vassalize</button>
-                    <button id="set-releasable-btn" class="mini-btn" title="Absorb into another nation as a releasable core">Set Releasable</button>
-                    <button id="clear-overlord-btn" class="mini-btn">Clear</button>
-                </div>
-
-                <div id="ally-controls">
-                    <label class="ally-controls-label" style="display: block">Alliances</label>
-                    <div id="ally-list">
-                        <span class="ally-list-span">No allies set.</span>
+                <details id="inspector-sandbox-drawer" class="inspector-drawer">
+                    <summary class="inspector-drawer-summary">
+                        <span>Sandbox &amp; Modifiers</span>
+                        <span id="inspector-sandbox-hint" class="inspector-drawer-hint"></span>
+                    </summary>
+                    <div class="inspector-drawer-body">
+                        <div class="inspector-subsection">
+                            <div class="inspector-sublabel">Combat Modifier</div>
+                            <button id="inspect-buff-btn" class="mini-btn inspector-full-btn" type="button">
+                                BUFF: NONE
+                            </button>
+                        </div>
+                        <div class="inspector-btn-row">
+                            <button id="set-releasable-btn" class="mini-btn" type="button" title="Absorb into another nation as a releasable core">Set Releasable</button>
+                            <label class="mini-btn inspector-file-btn" for="alliance-flag-input" title="Upload a custom flag for this country's alliance">Alliance Flag</label>
+                            <input type="file" id="alliance-flag-input" class="inspector-file-hidden" accept="image/*">
+                        </div>
+                        <div class="inspector-subsection">
+                            <div class="inspector-sublabel">Annex Modern Territory</div>
+                            <div class="inspector-annex-row">
+                                <input type="text" id="annex-country-input" placeholder="e.g. Poland, France...">
+                                <button id="annex-country-btn" class="mini-btn" type="button">Annex</button>
+                            </div>
+                        </div>
                     </div>
-                    <div class="ally-controls-div" style="display: flex">
-                        <button id="add-ally-btn" class="mini-btn" title="Click to enter ally-select mode, then click another country on the map to form a mutual alliance.">Add Ally (Click Map)</button>
-                        <button id="clear-allies-btn" class="mini-btn" title="Remove all alliances for this country.">Clear Allies</button>
-                    </div>
-                    <div class="ally-controls-div-2" style="display: flex">
-                        <label class="caps-hint">Alliance Flag</label>
-                        <input type="file" id="alliance-flag-input" accept="image/*">
-                    </div>
-                </div>
-                <label class="buff-editor-section-label-2" style="display: block">Annex Modern Territory</label>
-                <div class="buff-editor-section-div" style="display: flex">
-                    <input type="text" id="annex-country-input" placeholder="e.g. Poland, France...">
-                    <button id="annex-country-btn" class="mini-btn">Annex</button>
-                </div>
-                <small class="buff-editor-section-small" style="display: block">This adds the territory of a real country to your selection.</small>
+                </details>
             </div>
         </div>
-        <button id="close-inspector-btn" class="mini-btn">Close</button>
     </div>
 
     <!-- City Inspector -->
