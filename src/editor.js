@@ -253,6 +253,7 @@ function fillTerrainAt(latlng) {
 function applyPaintAt(latlng) {
 	const isUnclaiming = gameState === "EDITOR_UNCLAIMING";
 	const isTerrain = gameState === "EDITOR_PAINTING_TERRAIN";
+	const isCore = gameState === "EDITOR_PAINTING_CORE";
 	if (!isUnclaiming && !isTerrain && editingCountryId <= 0) return false;
 
 	// Safety check for grid initialization
@@ -345,6 +346,16 @@ function applyPaintAt(latlng) {
 							mapChanged = true;
 							changedCells.push(idx);
 						}
+					}
+				} else if (isCore) {
+					if (
+						landMask[idx] > 0 &&
+						deJureMap &&
+						deJureMap[idx] !== editingCountryId
+					) {
+						deJureMap[idx] = editingCountryId;
+						mapChanged = true;
+						changedCells.push(idx);
 					}
 				} else {
 					if (landMask[idx] > 0 && worldControlMap[idx] !== editingCountryId) {

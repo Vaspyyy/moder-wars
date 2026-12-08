@@ -175,6 +175,7 @@ export function createMapInput(runtime) {
 
 			if (
 				runtime.gameState === "EDITOR_PAINTING" ||
+				runtime.gameState === "EDITOR_PAINTING_CORE" ||
 				runtime.gameState === "EDITOR_UNCLAIMING" ||
 				runtime.gameState === "EDITOR_PAINTING_TERRAIN"
 			) {
@@ -211,6 +212,7 @@ export function createMapInput(runtime) {
 			if (
 				runtime.isPainting &&
 				(runtime.gameState === "EDITOR_PAINTING" ||
+					runtime.gameState === "EDITOR_PAINTING_CORE" ||
 					runtime.gameState === "EDITOR_UNCLAIMING" ||
 					runtime.gameState === "EDITOR_PAINTING_TERRAIN")
 			) {
@@ -261,8 +263,9 @@ export function createMapInput(runtime) {
 	function bindMapMouseup() {
 		runtime.map.on("mouseup", () => {
 			if (runtime.isPainting) {
-				// Update label positions and territory stats after a painting stroke finishes
+				// Update label positions, live geography, and territory stats after a painting stroke finishes
 				runtime.recalculateAllBounds();
+				runtime.liveWorld?.markGeographyDirty?.();
 				runtime.influenceLayer.render();
 			}
 			runtime.isPainting = false;

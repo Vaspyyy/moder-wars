@@ -903,8 +903,72 @@ function connectedComponents(grid, land, w, h) {
 			count(cRes.finalOwner, (v, i) => v === 3 && coal.prewar[i] === 2) > 100,
 		"both victors keep substantial occupied regions in coalition conquest",
 	);
+
+	// 11e. Secondary claims prioritize named claimed provinces over equally occupied unclaimed provinces
+	const clWorld = world((x) => (x < 16 ? 1 : 2));
+	const clRegionOfCell = new Int32Array(W * H).fill(-1);
+	// Split loser (x=16..59) into 4 admin regions:
+	//   0: North Coast (x=16..31, y=0..15)  — occupied by 1
+	//   1: Essequibo   (x=16..31, y=16..31) — occupied by 1 AND claimed by 1!
+	//   2: Heartland   (x=32..59, y=0..15)  — capital, unoccupied
+	//   3: South       (x=32..59, y=16..31) — unoccupied
+	for (let y = 0; y < H; y++) {
+		for (let x = 16; x < W; x++) {
+			const idx = y * W + x;
+			if (x < 32 && y < 16) {
+				clRegionOfCell[idx] = 0;
+				clWorld.occ[idx] = 1;
+			} else if (x < 32 && y >= 16) {
+				clRegionOfCell[idx] = 1;
+				clWorld.occ[idx] = 1;
+			} else if (x >= 32 && y < 16) {
+				clRegionOfCell[idx] = 2;
+			} else {
+				clRegionOfCell[idx] = 3;
+			}
+		}
+	}
+	const clRegionNames = ["North Coast", "Essequibo", "Heartland", "South"];
+	const clCities = [
+		{ x: 46, y: 8, ownerId: 2, isCapital: true, pop: 2_000_000 },
+	];
+	// Without claim, pick budget ~1 region; with claim on Essequibo, Essequibo MUST be taken
+	const clRes = runPeaceConference({
+		...clWorld,
+		gridWidth: W,
+		gridHeight: H,
+		peaceStyle: "balanced",
+		regionOfCell: clRegionOfCell,
+		regionNames: clRegionNames,
+		cities: clCities,
+		claims: [
+			{
+				claimant: 1,
+				target: 2,
+				regionKeywords: ["essequibo"],
+				label: "Essequibo territorial claim",
+			},
+		],
+		isHostile: (a, b) => a !== b,
+		popOf: () => 50_000_000,
+		combatants: [
+			{ id: 1, side: 0 },
+			{ id: 2, side: 1 },
+		],
+		capitulated: new Set(),
+		winnerSide: 0,
+		treatyType: TREATY_VICTORY,
+	});
+	const essequiboWon = count(
+		clRes.finalOwner,
+		(v, i) => v === 1 && clRegionOfCell[i] === 1,
+	);
+	assert.ok(
+		essequiboWon >= 200,
+		`expected claimed Essequibo province to be ceded (got ${essequiboWon} cells)`,
+	);
 }
 
 console.log(
-	"Peace conference: puppets with capital/heartland protection, Tier 1/2/3 regions, war-score bidding, coastal contiguity, cos(lat) weighting, border-gore sanitizer, DMZs, summarized clauses, smart balanced & conquest modes passed",
+	"Peace conference: puppets with capital/heartland protection, Tier 1/2/3 regions, war-score bidding, coastal contiguity, cos(lat) weighting, border-gore sanitizer, DMZs, summarized clauses, smart balanced, conquest & secondary claims passed",
 );

@@ -919,6 +919,7 @@ export function createSimulationClient(
 				},
 				isoOf: (id) => runtime.countryMetadata?.[id - 1]?.iso2 || "",
 				peaceStyle: runtime.peaceStyle || "balanced",
+				claims: runtime.liveWorld?.getActiveClaims?.() || null,
 				canLiberate: (id) => Boolean(runtime.countryMetadata?.[id - 1]?.name),
 				regionOfCell,
 				regionNames,
@@ -1729,6 +1730,18 @@ export function createSimulationClient(
 					normalized.ownerPairs || null,
 				);
 				applyBinaryFrame(localEngine.extractFrame(true, 0, 0));
+			} else if (normalized.type === "SET_DE_JURE_REGION") {
+				localEngine.setDeJureRegion(
+					normalized.ownerId ?? 0,
+					normalized.oldDeJure ?? 0,
+					normalized.newDeJure ?? 0,
+				);
+			} else if (normalized.type === "CLAIM_UPRISING_CELLS") {
+				localEngine.claimUprisingCells(
+					normalized.rebelId ?? 0,
+					normalized.occupierId ?? 0,
+				);
+				applyBinaryFrame(localEngine.extractFrame(true, 0, 0));
 			}
 		}
 	}
@@ -1761,6 +1774,27 @@ export function createSimulationClient(
 		}
 	}
 
+	function setDeJureRegion(ownerId, oldDeJure, newDeJure) {
+		if (!active || !(ownerId > 0) || !(oldDeJure > 0) || !(newDeJure > 0)) {
+			return false;
+		}
+		command({ type: "SET_DE_JURE_REGION", ownerId, oldDeJure, newDeJure });
+		return true;
+	}
+
+	function claimUprisingCells(rebelId, occupierId) {
+		if (
+			!active ||
+			!(rebelId > 0) ||
+			!(occupierId > 0) ||
+			rebelId === occupierId
+		) {
+			return false;
+		}
+		command({ type: "CLAIM_UPRISING_CELLS", rebelId, occupierId });
+		return true;
+	}
+
 	return {
 		start,
 		stop,
@@ -1769,6 +1803,8 @@ export function createSimulationClient(
 		command,
 		joinWar,
 		setHostile,
+		setDeJureRegion,
+		claimUprisingCells,
 		settleWarSides,
 		syncControls,
 		preloadPeaceGeodata: () =>

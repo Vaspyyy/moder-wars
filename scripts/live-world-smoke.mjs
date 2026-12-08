@@ -4,6 +4,8 @@ import {
 	collectRelatedPuppetIds,
 	createLiveWorld,
 	crisisStageForProgress,
+	DISPUTED_CLAIMS,
+	estimateIntegrationDays,
 	expandPuppetCoalitions,
 	LIVE_WORLD_PACES,
 	normalizeLiveWorldPace,
@@ -489,6 +491,177 @@ assert.ok(
 	);
 }
 
+// --- 3. De jure expansion: autonomous coring, separatist uprisings, secondary claims, WASM bindings
+{
+	assert.ok(DISPUTED_CLAIMS.length >= 16, "curated disputed claims populated");
+	const reuDays = estimateIntegrationDays({ iso2: "KR" }, { iso2: "KP" }, 80);
+	const normalDays = estimateIntegrationDays(
+		{ iso2: "DE" },
+		{ iso2: "FR" },
+		80,
+	);
+	assert.ok(
+		reuDays < normalDays,
+		"reunification pairs integrate faster than normal conquests",
+	);
+
+	const gw2 = 40;
+	const gh2 = 20;
+	const ctrl2 = new Uint16Array(gw2 * gh2);
+	const dj2 = new Uint16Array(gw2 * gh2);
+	const land2 = new Uint8Array(gw2 * gh2);
+	// Empire (1, VE) owns its own homeland + conquered Annexed (2, GY) heartland (60 cells),
+	// plus Rival (3, BR) sits next door so Empire can fight a war while holding uncored lands.
+	for (let y = 2; y < 12; y++) {
+		for (let x = 2; x < 12; x++) {
+			const i = y * gw2 + x;
+			land2[i] = 1;
+			ctrl2[i] = 1;
+			dj2[i] = 1;
+		}
+		for (let x = 12; x < 18; x++) {
+			const i = y * gw2 + x;
+			land2[i] = 1;
+			ctrl2[i] = 1;
+			dj2[i] = 2; // 60 uncored cells of annexed nation 2
+		}
+		for (let x = 20; x < 30; x++) {
+			const i = y * gw2 + x;
+			land2[i] = 1;
+			ctrl2[i] = 3;
+			dj2[i] = 3;
+		}
+	}
+
+	const rt2 = {
+		MAX_SIDES: 8,
+		gridWidth: gw2,
+		gridHeight: gh2,
+		worldWidthDeg: 360,
+		worldControlMap: ctrl2,
+		deJureMap: dj2,
+		landMask: land2,
+		cities: [],
+		countryMetadata: [
+			{ id: 1, name: "Venezuela", iso2: "VE", pop: 30_000_000, color: "#c44" },
+			{ id: 2, name: "Guyana", iso2: "GY", pop: 800_000, color: "#4c4" },
+			{ id: 3, name: "Brazil", iso2: "BR", pop: 210_000_000, color: "#48c" },
+		],
+		sides: [[], [], [], [], [], [], [], []],
+		sideColors: [],
+		geopolitics: { tension: 72 },
+		gameTimeDate: { year: 2026, month: 6, day: 1 },
+	};
+
+	const integrated = [];
+	const launchedUprisings = [];
+	const lw2 = createLiveWorld(rt2, {
+		rng: () => 0.45,
+		onIntegrateRegion: (ev) => integrated.push(ev),
+		onLaunchUprising: (cr) => {
+			launchedUprisings.push(cr);
+			return true;
+		},
+	});
+	lw2.setPace("manual");
+	lw2.rebuildGeographyCache();
+
+	// Secondary curated + dynamic claims show up in getActiveClaims & getCountryLiveInfo
+	const activeClaims = lw2.getActiveClaims();
+	assert.ok(
+		activeClaims.some((c) => c.claimant === 1 && c.target === 2),
+		"curated VE->GY Essequibo claim resolved to live IDs",
+	);
+	lw2.recordDynamicClaim(3, 1, ["Bolivar"], "Post-treaty Bolivar claim");
+	const info3 = lw2.getCountryLiveInfo(3);
+	assert.ok(
+		info3.claims.some((c) => c.targetId === 1 && c.source === "dynamic"),
+		"dynamic claim appears in Nation Dossier info",
+	);
+
+	// Unintegrated readout shows 38% (60/160) non-core land belonging to Guyana
+	const preInfo1 = lw2.getCountryLiveInfo(1);
+	assert.equal(preInfo1.unintegratedCells, 60);
+	assert.equal(preInfo1.unintegratedPct, 38);
+	assert.equal(preInfo1.unintegratedGroups[0].origId, 2);
+
+	// Separatist crisis spawns & survives even while occupier (1) is fighting Rival (3)
+	lw2.setPace("volatile");
+	rt2.sides[0] = [{ id: 1, name: "Venezuela" }];
+	rt2.sides[1] = [{ id: 3, name: "Brazil" }];
+	lw2.registerWar({
+		sideIndices: [0, 1],
+		initialCombatants: [
+			{ id: 1, sideIndex: 0 },
+			{ id: 3, sideIndex: 1 },
+		],
+	});
+
+	// While at war, integration pauses (0 progress gained across 30 days)
+	const sep = lw2.spawnSeparatistCrisis({
+		initialProgress: 70,
+		announce: false,
+	});
+	assert.ok(
+		sep?.isSeparatist,
+		"separatist crisis spawned against distracted occupier",
+	);
+	assert.equal(sep.aggressorId, 2, "annexed nation 2 is the rebel aggressor");
+	assert.equal(sep.targetId, 1, "occupier 1 is the target");
+
+	for (let d = 0; d < 25; d++) lw2.advanceDay();
+	assert.equal(
+		launchedUprisings.length,
+		1,
+		"separatist crisis escalates to uprising even while occupier is fighting another war",
+	);
+	assert.equal(
+		lw2.getIntegrationStatus(1).groups[0].progressPct,
+		0,
+		"integration pauses while occupier is at war or mid-uprising",
+	);
+
+	// Now return occupier to peace and advance full integration window
+	rt2.sides[0] = [];
+	rt2.sides[1] = [];
+	for (const w of lw2.getActiveWars()) lw2.unregisterWar(w.id);
+	lw2.setPace("manual");
+	const needed = estimateIntegrationDays(
+		rt2.countryMetadata[0],
+		rt2.countryMetadata[1],
+		60,
+	);
+	for (let d = 0; d < needed + 5; d++) lw2.advanceDay();
+	assert.equal(
+		integrated.length,
+		1,
+		"peacetime integration completes and fires hook",
+	);
+	assert.equal(integrated[0].ownerId, 1);
+	assert.equal(integrated[0].origId, 2);
+	assert.equal(
+		lw2.getCountryLiveInfo(1).unintegratedCells,
+		0,
+		"all former Guyana cells are now Venezuela de jure cores",
+	);
+
+	// Verify live WASM setDeJureRegion & claimUprisingCells bindings on the compiled binary
+	const flippedDj = engine.setDeJureRegion(1, 2, 1);
+	assert.ok(
+		flippedDj > 0,
+		"WASM setDeJureRegion flipped annexed cells to core",
+	);
+	// Flip remaining cells back to de_jure=2 via fresh check: annex 3's cells under 4 or test uprising on 2
+	// Country 1 currently holds [26..34) with de_jure=1 after setDeJureRegion; flip de_jure back to 2 and trigger uprising!
+	const reverted = engine.setDeJureRegion(1, 1, 2);
+	assert.ok(reverted > 0);
+	const reclaimed = engine.claimUprisingCells(2, 1);
+	assert.ok(
+		reclaimed > 0,
+		"WASM claimUprisingCells returned de_jure heartland to rebel",
+	);
+}
+
 console.log(
-	"Live world & persistent multi-war WASM smoke passed (2 concurrent wars, puppet auto-join, crisis buildup, garrisons, in-place settlement)",
+	"Live world & persistent multi-war WASM smoke passed (2 concurrent wars, puppet auto-join, crisis buildup, garrisons, in-place settlement, de jure coring, separatist uprisings, secondary claims)",
 );

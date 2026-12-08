@@ -15,6 +15,7 @@ import {
 	countryMetadata,
 	currentScenarioContext,
 	dayNightEnabled,
+	deJureMap,
 	disableCountryGradient,
 	dmzMask,
 	dominantSideMap,
@@ -1156,6 +1157,7 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 					isWar,
 					this._countrySideMap,
 					dmzMask?.length === gridWidth * gridHeight ? dmzMask : null,
+					deJureMap?.length === gridWidth * gridHeight ? deJureMap : null,
 				);
 			} else if (this._dirtyCells.size > 0) {
 				this._glRenderer.refreshCells(
@@ -1168,6 +1170,7 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 					isWar,
 					this._countrySideMap,
 					dmzMask?.length === gridWidth * gridHeight ? dmzMask : null,
+					deJureMap?.length === gridWidth * gridHeight ? deJureMap : null,
 				);
 				this._dirtyCells.clear();
 			}
@@ -1524,18 +1527,25 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 			}
 			const isUltimatum = c.stage === "ULTIMATUM";
 			const isBuildup = c.stage === "BUILDUP";
+			const isSeparatist = Boolean(c.isSeparatist);
 			const pct = Math.max(0, Math.min(1, (c.progress || 0) / 100));
-			const strokeCol = isUltimatum
-				? "rgba(236, 98, 64, 0.95)"
-				: isBuildup
-					? "rgba(232, 178, 66, 0.92)"
-					: "rgba(212, 184, 118, 0.78)";
-			const glowCol = isUltimatum
-				? `rgba(236, 98, 64, ${0.14 + pulse * 0.22})`
-				: `rgba(232, 178, 66, ${0.1 + pulse * 0.16})`;
+			const strokeCol = isSeparatist
+				? isUltimatum
+					? "rgba(244, 78, 56, 0.98)"
+					: "rgba(238, 128, 58, 0.94)"
+				: isUltimatum
+					? "rgba(236, 98, 64, 0.95)"
+					: isBuildup
+						? "rgba(232, 178, 66, 0.92)"
+						: "rgba(212, 184, 118, 0.78)";
+			const glowCol = isSeparatist
+				? `rgba(238, 92, 54, ${0.18 + pulse * 0.26})`
+				: isUltimatum
+					? `rgba(236, 98, 64, ${0.14 + pulse * 0.22})`
+					: `rgba(232, 178, 66, ${0.1 + pulse * 0.16})`;
 
 			// Outer pulsing tension halo
-			const r = isUltimatum ? 13 : 11;
+			const r = isUltimatum || isSeparatist ? 13 : 11;
 			ctx.beginPath();
 			ctx.arc(pt.x, pt.y, r + 4 + pulse * 5, 0, Math.PI * 2);
 			ctx.fillStyle = glowCol;
@@ -1544,10 +1554,14 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 			// Dark brass circular plate
 			ctx.beginPath();
 			ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
-			ctx.fillStyle = "rgba(18, 20, 24, 0.88)";
+			ctx.fillStyle = isSeparatist
+				? "rgba(30, 14, 14, 0.92)"
+				: "rgba(18, 20, 24, 0.88)";
 			ctx.fill();
 			ctx.lineWidth = 1.4;
-			ctx.strokeStyle = "rgba(196, 166, 102, 0.45)";
+			ctx.strokeStyle = isSeparatist
+				? "rgba(236, 122, 72, 0.62)"
+				: "rgba(196, 166, 102, 0.45)";
 			ctx.stroke();
 
 			// Escalation progress ring
@@ -1563,16 +1577,26 @@ const ControlMapLayer = mapRuntime.Layer.extend({
 			ctx.strokeStyle = strokeCol;
 			ctx.stroke();
 
-			// Crisp exclamation/flashpoint glyph inside
-			ctx.fillStyle = isUltimatum ? "#ffd7cc" : "#f4e2b8";
+			// Crisp exclamation/rebel star glyph inside
+			ctx.fillStyle = isSeparatist
+				? "#ffccb8"
+				: isUltimatum
+					? "#ffd7cc"
+					: "#f4e2b8";
 			ctx.font = "700 11px 'IBM Plex Mono', monospace";
 			ctx.textAlign = "center";
 			ctx.textBaseline = "middle";
-			ctx.fillText("!", pt.x, pt.y + 0.5);
+			ctx.fillText(
+				isSeparatist ? "*" : "!",
+				pt.x,
+				pt.y + (isSeparatist ? 2 : 0.5),
+			);
 
-			// Compact caption below when zoomed in or at ultimatum stage
-			if (zoom >= 3.2 || isUltimatum) {
-				const tag = `${c.aggressorName}–${c.targetName} ${Math.round(pct * 100)}%`;
+			// Compact caption below when zoomed in, at ultimatum stage, or separatist unrest
+			if (zoom >= 3.2 || isUltimatum || isSeparatist) {
+				const tag = isSeparatist
+					? `${c.aggressorName} Uprising ${Math.round(pct * 100)}%`
+					: `${c.aggressorName}–${c.targetName} ${Math.round(pct * 100)}%`;
 				ctx.font = "600 10px 'Inter', system-ui, sans-serif";
 				const tw = ctx.measureText(tag).width + 10;
 				const py = pt.y + r + 11;

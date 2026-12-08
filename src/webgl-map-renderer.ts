@@ -54,7 +54,7 @@ precision highp int;
 in vec2 v_uv;
 out vec4 outColor;
 
-uniform sampler2D u_gridTex;     // RGBA8: R=owner_lo, G=owner_hi, B=flags(bits0-1 land, bits2-5 side+1, bit6 DMZ, bit7 occupied), A=mountain
+uniform sampler2D u_gridTex;     // RGBA8: R=owner_lo, G=owner_hi(bits0-6)|nonCore(bit7), B=flags(bits0-1 land, bits2-5 side+1, bit6 DMZ, bit7 occupied), A=mountain
 uniform sampler2D u_paletteTex;  // RGBA8: 2048x4
 uniform sampler2D u_flagAtlas;   // RGBA8: 2048x2048 packed flags
 uniform sampler2D u_flagRects;   // RGBA32F: 2048x1 (u0, v0, uw, vh)
@@ -115,6 +115,7 @@ struct CellData {
 	int land;
 	int side;     // -1 = neutral, 0..7 = side
 	bool occupied;
+	bool nonCore; // true when sovereign owner != de jure core
 	float mtn;
 };
 
@@ -123,17 +124,18 @@ CellData fetchCell(ivec2 p, ivec2 gsize, bool wraps) {
 		p.x = ((p.x % gsize.x) + gsize.x) % gsize.x;
 	}
 	if (p.x < 0 || p.x >= gsize.x || p.y < 0 || p.y >= gsize.y) {
-		return CellData(0, 0, -1, false, 0.0);
+		return CellData(0, 0, -1, false, false, 0.0);
 	}
 	vec4 t = texelFetch(u_gridTex, p, 0);
 	int lo = int(round(t.r * 255.0));
 	int hi = int(round(t.g * 255.0));
 	int b = int(round(t.b * 255.0));
-	int owner = lo + hi * 256;
+	int owner = lo + (hi & 127) * 256;
+	bool nonCore = (hi & 128) != 0;
 	int land = b & 3;
 	int side = ((b >> 2) & 15) - 1;
 	bool occupied = (b & 128) != 0;
-	return CellData(owner, land, side, occupied, t.a);
+	return CellData(owner, land, side, occupied, nonCore, t.a);
 }
 
 int cellKey(CellData c) {
@@ -181,6 +183,14 @@ CellData sampleSmoothCell(vec2 gc, ivec2 gsize, bool wraps, out float smoothMtn,
 				(c11.occupied ? w11 : 0.0);
 			c00.occupied = occW >= 0.5;
 		}
+		if (c00.nonCore != c10.nonCore || c00.nonCore != c01.nonCore || c00.nonCore != c11.nonCore) {
+			float ncW =
+				(c00.nonCore ? w00 : 0.0) +
+				(c10.nonCore ? w10 : 0.0) +
+				(c01.nonCore ? w01 : 0.0) +
+				(c11.nonCore ? w11 : 0.0);
+			c00.nonCore = ncW >= 0.5;
+		}
 		return c00;
 	}
 
@@ -207,15 +217,17 @@ CellData sampleSmoothCell(vec2 gc, ivec2 gsize, bool wraps, out float smoothMtn,
 	if (s01 > bestS) { best = c01; bestK = k01; bestS = s01; }
 	if (s11 > bestS) { best = c11; bestK = k11; }
 
-	// Compute smooth occupied flag strictly among corners matching the winning owner.
+	// Compute smooth occupied & nonCore flags strictly among corners matching the winning owner.
 	if (best.land > 0) {
 		float occW = 0.0;
+		float ncW = 0.0;
 		float ownW = 0.0;
-		if (k00 == bestK) { ownW += w00; if (c00.occupied) occW += w00; }
-		if (k10 == bestK) { ownW += w10; if (c10.occupied) occW += w10; }
-		if (k01 == bestK) { ownW += w01; if (c01.occupied) occW += w01; }
-		if (k11 == bestK) { ownW += w11; if (c11.occupied) occW += w11; }
+		if (k00 == bestK) { ownW += w00; if (c00.occupied) occW += w00; if (c00.nonCore) ncW += w00; }
+		if (k10 == bestK) { ownW += w10; if (c10.occupied) occW += w10; if (c10.nonCore) ncW += w10; }
+		if (k01 == bestK) { ownW += w01; if (c01.occupied) occW += w01; if (c01.nonCore) ncW += w01; }
+		if (k11 == bestK) { ownW += w11; if (c11.occupied) occW += w11; if (c11.nonCore) ncW += w11; }
 		best.occupied = occW > ownW * 0.5;
+		best.nonCore = ncW > ownW * 0.5;
 	}
 	return best;
 }
@@ -623,6 +635,14 @@ void main() {
 				vec3 hatchCol = mix(puppetP.rgb, vec3(0.96, 0.88, 0.64), 0.32);
 				col = mix(col * 0.72, hatchCol, pStripe * (0.58 + 0.32 * pDash));
 			}
+		}
+		// Unintegrated / non-core territory: reverse-diagonal warm amber-rust hatch in Diplomacy mode
+		if (c.nonCore && !c.occupied) {
+			float ncDiag = mod(gl_FragCoord.x + gl_FragCoord.y, 11.0);
+			float ncStripe = smoothstep(1.0, 2.0, ncDiag) * (1.0 - smoothstep(4.2, 5.2, ncDiag));
+			bool isSelectedOwner = (c.owner > 0 && c.owner == editId);
+			vec3 ncCol = isSelectedOwner ? vec3(0.98, 0.64, 0.26) : vec3(0.84, 0.44, 0.22);
+			col = mix(col * 0.84, ncCol, 0.14 + ncStripe * (isSelectedOwner ? 0.62 : 0.46));
 		}
 	}
 
@@ -1679,6 +1699,7 @@ export class WebGLMapRenderer {
 		isWar: boolean,
 		sovereignSideMap: Int8Array | null,
 		dmzMask: Uint8Array | null = null,
+		deJureMap: Uint16Array | null = null,
 	) {
 		const len = width * height;
 		const resized = width !== this.gridWidth || height !== this.gridHeight;
@@ -1690,6 +1711,7 @@ export class WebGLMapRenderer {
 			this.fadeActiveCells.length = 0;
 		}
 		const rgba = this.gridRgba;
+		const hasDeJure = deJureMap !== null && deJureMap.length >= len;
 		for (let i = 0; i < len; i++) {
 			const land = landMask[i] & 3;
 			const sov = worldControlMap[i];
@@ -1712,8 +1734,16 @@ export class WebGLMapRenderer {
 			}
 			const off = i * 4;
 			const dmz = dmzMask?.[i] ? 64 : 0;
+			const nonCoreBit =
+				hasDeJure &&
+				land > 0 &&
+				sov > 0 &&
+				deJureMap[i] > 0 &&
+				deJureMap[i] !== sov
+					? 128
+					: 0;
 			rgba[off] = owner & 0xff;
-			rgba[off + 1] = (owner >> 8) & 0xff;
+			rgba[off + 1] = ((owner >> 8) & 0x7f) | nonCoreBit;
 			rgba[off + 2] = land | ((side + 1) << 2) | dmz | occupied;
 			rgba[off + 3] = terrainMask
 				? Math.min(255, Math.max(0, Math.round((terrainMask[i] || 0) * 255)))
@@ -1790,8 +1820,9 @@ export class WebGLMapRenderer {
 			const occupied = side >= 0 && sovSide >= 0 && side !== sovSide ? 128 : 0;
 			const off = idx * 4;
 			const keep = rgba[off + 2] & 67; // land bits + DMZ bit
+			const keepNonCore = rgba[off + 1] & 128;
 			rgba[off] = owner & 0xff;
-			rgba[off + 1] = (owner >> 8) & 0xff;
+			rgba[off + 1] = ((owner >> 8) & 0x7f) | keepNonCore;
 			rgba[off + 2] = keep | ((side + 1) << 2) | occupied;
 
 			if (recordFade) {
@@ -1822,11 +1853,13 @@ export class WebGLMapRenderer {
 		isWar: boolean,
 		sovereignSideMap: Int8Array | null,
 		dmzMask: Uint8Array | null = null,
+		deJureMap: Uint16Array | null = null,
 	) {
 		if (!this.gridWidth) return;
 		const w = this.gridWidth;
 		const maxLen = w * this.gridHeight;
 		const rgba = this.gridRgba;
+		const hasDeJure = deJureMap !== null && deJureMap.length >= maxLen;
 		let minX = w;
 		let minY = this.gridHeight;
 		let maxX = 0;
@@ -1855,8 +1888,16 @@ export class WebGLMapRenderer {
 			}
 			const off = idx * 4;
 			const dmz = dmzMask?.[idx] ? 64 : 0;
+			const nonCoreBit =
+				hasDeJure &&
+				land > 0 &&
+				sov > 0 &&
+				deJureMap[idx] > 0 &&
+				deJureMap[idx] !== sov
+					? 128
+					: 0;
 			rgba[off] = owner & 0xff;
-			rgba[off + 1] = (owner >> 8) & 0xff;
+			rgba[off + 1] = ((owner >> 8) & 0x7f) | nonCoreBit;
 			rgba[off + 2] = land | ((side + 1) << 2) | dmz | occupied;
 			rgba[off + 3] = terrainMask
 				? Math.min(255, Math.max(0, Math.round((terrainMask[idx] || 0) * 255)))

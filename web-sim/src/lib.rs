@@ -459,3 +459,13 @@ pub extern "C" fn mw_paint_cell(cell_idx: u32, new_owner: u16) {
         w.grid.set_owner(idx, new_owner);
     }
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn mw_set_de_jure_region(owner_id: u16, old_de_jure: u16, new_de_jure: u16) -> u32 {
+    world_mut().set_de_jure_region(owner_id, old_de_jure, new_de_jure)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn mw_claim_uprising_cells(rebel_id: u16, occupier_id: u16) -> u32 {
+    world_mut().claim_uprising_cells(rebel_id, occupier_id)
+}

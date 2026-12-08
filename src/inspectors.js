@@ -441,6 +441,82 @@ export function createInspectors(runtime) {
 		const hex = `#${toHex(rgba[0])}${toHex(rgba[1])}${toHex(rgba[2])}`;
 		runtime.inspectColorPicker.value = hex;
 
+		const liveInfo =
+			typeof runtime.liveWorld?.getCountryLiveInfo === "function"
+				? runtime.liveWorld.getCountryLiveInfo(id)
+				: null;
+
+		const coreDisplay = document.getElementById("inspector-core-display");
+		const coreText = document.getElementById("inspector-core-text");
+		if (coreDisplay && coreText) {
+			if (
+				liveInfo?.unintegratedPct > 0 &&
+				Array.isArray(liveInfo.unintegratedGroups) &&
+				liveInfo.unintegratedGroups.length > 0
+			) {
+				const top = liveInfo.unintegratedGroups[0];
+				const extra =
+					liveInfo.unintegratedGroups.length > 1
+						? ` +${liveInfo.unintegratedGroups.length - 1}`
+						: "";
+				coreText.textContent = `${liveInfo.unintegratedPct}% · ${top.origName} (${top.progressPct}%)${extra}`;
+				coreDisplay.title = liveInfo.unintegratedGroups
+					.slice(0, 4)
+					.map((g) => {
+						const yrs = (g.daysRemaining / 365).toFixed(1);
+						return `${g.origName}: ${g.progressPct}% integrated (~${yrs}y left)`;
+					})
+					.join("\n");
+				coreDisplay.style.display = "flex";
+			} else {
+				coreDisplay.style.display = "none";
+				coreDisplay.title = "";
+			}
+		}
+
+		const claimsDisplay = document.getElementById("inspector-claims-display");
+		const claimsLabel = document.getElementById("inspector-claims-label");
+		const claimsText = document.getElementById("inspector-claims-text");
+		if (claimsDisplay && claimsLabel && claimsText) {
+			if (Array.isArray(liveInfo?.claims) && liveInfo.claims.length > 0) {
+				claimsLabel.textContent = "Claims";
+				const lead = liveInfo.claims
+					.slice(0, 2)
+					.map((c) => c.targetName)
+					.join(", ");
+				const extra =
+					liveInfo.claims.length > 2 ? ` +${liveInfo.claims.length - 2}` : "";
+				claimsText.textContent = `${lead}${extra}`;
+				claimsDisplay.title = liveInfo.claims
+					.slice(0, 5)
+					.map((c) => `${c.targetName} — ${c.label}`)
+					.join("\n");
+				claimsDisplay.style.display = "flex";
+			} else if (
+				Array.isArray(liveInfo?.claimedBy) &&
+				liveInfo.claimedBy.length > 0
+			) {
+				claimsLabel.textContent = "Claimed by";
+				const lead = liveInfo.claimedBy
+					.slice(0, 2)
+					.map((c) => c.claimantName)
+					.join(", ");
+				const extra =
+					liveInfo.claimedBy.length > 2
+						? ` +${liveInfo.claimedBy.length - 2}`
+						: "";
+				claimsText.textContent = `${lead}${extra}`;
+				claimsDisplay.title = liveInfo.claimedBy
+					.slice(0, 5)
+					.map((c) => `${c.claimantName} — ${c.label}`)
+					.join("\n");
+				claimsDisplay.style.display = "flex";
+			} else {
+				claimsDisplay.style.display = "none";
+				claimsDisplay.title = "";
+			}
+		}
+
 		const liveStatusBox = document.getElementById("inspector-live-status");
 		const liveBadgeEl = document.getElementById("inspector-status-badge");
 		const liveForceEl = document.getElementById("inspector-force-pill");
@@ -450,11 +526,11 @@ export function createInspectors(runtime) {
 			const showLive =
 				runtime.gameMode === "CONQUEST" &&
 				!runtime.godModeActive &&
-				typeof runtime.liveWorld?.getCountryLiveInfo === "function" &&
+				liveInfo !== null &&
 				(runtime.gameState === "LIVE_PEACE" ||
 					runtime.gameState === "SIMULATING");
 			if (showLive) {
-				const info = runtime.liveWorld.getCountryLiveInfo(id);
+				const info = liveInfo;
 				const details = [];
 				if (liveBadgeEl) {
 					liveBadgeEl.classList.remove("is-war", "is-crisis", "is-peace");
@@ -463,13 +539,21 @@ export function createInspectors(runtime) {
 						liveBadgeEl.classList.add("is-war");
 						details.push(info.war.name);
 					} else if (info?.crisis) {
-						liveBadgeEl.textContent = `Crisis ${Math.round(info.crisis.progress)}%`;
+						liveBadgeEl.textContent = info.crisis.isSeparatist
+							? `Uprising ${Math.round(info.crisis.progress)}%`
+							: `Crisis ${Math.round(info.crisis.progress)}%`;
 						liveBadgeEl.classList.add("is-crisis");
 						const other =
 							info.crisis.aggressorId === id
 								? info.crisis.targetName
 								: info.crisis.aggressorName;
-						details.push(`Border friction with ${other}`);
+						details.push(
+							info.crisis.isSeparatist
+								? info.crisis.targetId === id
+									? `Separatist unrest: ${other}`
+									: `Independence movement vs ${other}`
+								: `Border friction with ${other}`,
+						);
 					} else {
 						liveBadgeEl.textContent = "At Peace";
 						liveBadgeEl.classList.add("is-peace");

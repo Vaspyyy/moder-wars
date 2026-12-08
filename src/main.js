@@ -560,6 +560,7 @@ const applicationRuntime = createLiveContext(
 		inspectColorPicker: () => inspectColorPicker,
 		inspectColorSwatch: () => inspectColorSwatch,
 		inspectPaintBtn: () => inspectPaintBtn,
+		inspectPaintCoreBtn: () => inspectPaintCoreBtn,
 		inspectAnnexClickBtn: () => inspectAnnexClickBtn,
 		annexCountryBtn: () => annexCountryBtn,
 		annexCountryInput: () => annexCountryInput,
@@ -1636,6 +1637,26 @@ const liveWorld = createLiveWorld(applicationRuntime, {
 		});
 		return true;
 	},
+	onLaunchUprising: (crisis) => {
+		launchSeparatistUprising(crisis);
+		return true;
+	},
+	onIntegrateRegion: ({ ownerId, origId }) => {
+		if (simulationClient.active) {
+			simulationClient.setDeJureRegion(ownerId, origId, ownerId);
+		}
+		if (influenceLayer) {
+			influenceLayer._gridDirty = true;
+			influenceLayer.invalidate?.(RENDER_LAYERS.ALL);
+		}
+		if (
+			editingCountryId > 0 &&
+			(editingCountryId === ownerId || editingCountryId === origId) &&
+			countryInspector?.style?.display !== "none"
+		) {
+			openInspector(editingCountryId);
+		}
+	},
 	onPublishNews: (item) => newspaper.publish(item),
 	onBumpTension: (delta) => geopolitics.bump(delta),
 	onDecayTension: (days, crisisCount, warCount) =>
@@ -1918,6 +1939,154 @@ async function launchLiveWarFromPair(aggressorId, targetId, opts = {}) {
 	return launchLiveWarInPlace([[entryA], [entryB]], opts);
 }
 
+/**
+ * Re-spawn an annexed nation on its unintegrated `de_jure` heartland and launch an
+ * independence war against its occupier (even if the occupier is already fighting elsewhere).
+ */
+async function launchSeparatistUprising(crisis) {
+	const rebelId = crisis?.aggressorId | 0;
+	const occupierId = crisis?.targetId | 0;
+	if (!(rebelId > 0) || !(occupierId > 0) || rebelId === occupierId) {
+		return false;
+	}
+	if (!worldControlMap?.length || !deJureMap?.length) return false;
+
+	const len = Math.min(worldControlMap.length, deJureMap.length);
+	let claimed = 0;
+	for (let i = 0; i < len; i++) {
+		if (landMask && landMask[i] === 0) continue;
+		if (worldControlMap[i] === occupierId && deJureMap[i] === rebelId) {
+			worldControlMap[i] = rebelId;
+			if (landMask) landMask[i] = 2;
+			claimed++;
+		}
+	}
+	if (claimed < 8) return false;
+
+	// Restore cities inside the rebel heartland and clear any leftover vassalage
+	for (const city of cities || []) {
+		if (!city) continue;
+		const cIdx = getGridIndex(city.lat, city.lng);
+		if (cIdx >= 0 && worldControlMap[cIdx] === rebelId) {
+			city.ownerId = rebelId;
+			city.sovereignId = rebelId;
+		}
+	}
+	const rebelMeta = countryMetadata?.[rebelId - 1];
+	if (rebelMeta) rebelMeta.overlordId = null;
+	puppetOverlords.delete(rebelId);
+	markAllianceCacheDirty();
+	influenceLayer?.setDiplomacyOverlay?.(puppetOverlords);
+	influenceLayer?._glRenderer?.setDiplomacyOverlay?.(puppetOverlords);
+	recalculateAllBounds(true);
+
+	const ready = await ensurePersistentWasmReady();
+	if (!ready) return false;
+	simulationClient.claimUprisingCells(rebelId, occupierId);
+
+	const occSideIdx = sides.findIndex((s) =>
+		(s || []).some((c) => c?.id === occupierId),
+	);
+	if (occSideIdx < 0) {
+		const started = await launchLiveWarFromPair(rebelId, occupierId, {
+			isAutonomous: true,
+			reason: `${countryName(rebelId)} War of Independence`,
+			borderLat: crisis.borderLat,
+			borderLng: crisis.borderLng,
+		});
+		if (started) {
+			newspaper.publish({
+				kind: "war-declared",
+				image: "war-declared",
+				major: true,
+				lat: crisis.borderLat,
+				lng: crisis.borderLng,
+				headline: `Uprising in ${countryName(rebelId)}: Independence forces rise against ${countryName(occupierId)}`,
+				subhead:
+					"Partisans seize unintegrated core cities and proclaim a restored republic.",
+			});
+		}
+		return started;
+	}
+
+	// Occupier is already fighting another war: put rebels on a fresh hostile side slot
+	// (or join an existing hostile side if all 8 slots are occupied).
+	const freeSlots = liveWorld.getFreeSideSlots();
+	let rebelSideIdx = -1;
+	let createdFreshSlot = false;
+	if (freeSlots.length > 0) {
+		rebelSideIdx = freeSlots[0];
+		ensureSideInfluenceMaps();
+		ensureSideSlotReady(rebelSideIdx);
+		sides[rebelSideIdx] = [];
+		simulationClient.setHostile(rebelSideIdx, occSideIdx, true);
+		createdFreshSlot = true;
+	} else {
+		for (let s = 0; s < sides.length; s++) {
+			if (
+				s !== occSideIdx &&
+				sides[s]?.length &&
+				areSidesHostile(s, occSideIdx)
+			) {
+				rebelSideIdx = s;
+				break;
+			}
+		}
+	}
+	if (rebelSideIdx < 0) return false;
+
+	const ok = simulationClient.joinWar(
+		rebelId,
+		rebelSideIdx,
+		Math.max(25_000, liveWorld.estimateStandingManpower(rebelId)),
+	);
+	if (!ok) return false;
+	ensureWarOverviewSideEntry(rebelSideIdx);
+	if (createdFreshSlot) {
+		liveWorld.registerWar({
+			name: `${countryName(rebelId)} Independence War`,
+			sideIndices: [rebelSideIdx, occSideIdx],
+			isAutonomous: true,
+			startDate: formatGameDate(),
+			startTick: _simTickCount,
+			colorA: sideColors[rebelSideIdx],
+			colorB: sideColors[occSideIdx],
+			initialCombatants: [
+				{ id: rebelId, name: countryName(rebelId), sideIndex: rebelSideIdx },
+				{
+					id: occupierId,
+					name: countryName(occupierId),
+					sideIndex: occSideIdx,
+				},
+			],
+			borderLat: crisis.borderLat,
+			borderLng: crisis.borderLng,
+		});
+	} else {
+		const w = liveWorld.findWarBySide(rebelSideIdx);
+		if (w) liveWorld.syncWarName(w.id);
+	}
+	geopolitics.bump(3.5);
+	newspaper.publish({
+		kind: "war-declared",
+		image: "war-declared",
+		major: true,
+		lat: crisis.borderLat,
+		lng: crisis.borderLng,
+		headline: `Uprising in ${countryName(rebelId)} opens a second front against ${countryName(occupierId)}`,
+		subhead:
+			"With occupation forces stretched abroad, liberation divisions seize the homeland.",
+	});
+	liveWorld.markGeographyDirty();
+	if (influenceLayer) {
+		influenceLayer._gridDirty = true;
+		influenceLayer._labelsDirty = true;
+		influenceLayer.invalidate?.(RENDER_LAYERS.ALL);
+	}
+	refreshLiveWorldHud(true);
+	return true;
+}
+
 function handleSideWarEnd({ treatyType = 1, winnerSide = -1, sideMask = 0 }) {
 	const mask = sideMask & 0xff;
 	if (!mask) return;
@@ -1942,6 +2111,11 @@ function handleSideWarEnd({ treatyType = 1, winnerSide = -1, sideMask = 0 }) {
 	let treatyHeadline = `Armistice ends ${warTitle}`;
 	let treatySubhead = "The guns fall silent and borders normalize.";
 	if (res?.settlement) {
+		for (const cl of res.settlement.clauses || []) {
+			if (cl.type === "cede" && cl.loser > 0 && cl.winner > 0) {
+				liveWorld.recordDynamicClaim(cl.loser, cl.winner, cl.regionNames || []);
+			}
+		}
 		applyPeaceSettlement({
 			settlement: res.settlement,
 			treatyType,
@@ -2523,23 +2697,35 @@ function refreshLiveWorldHud(force = false) {
 		if (crises.length > 0) {
 			for (const c of crises) {
 				const pct = Math.round(c.progress || 0);
+				const isSep = Boolean(c.isSeparatist);
+				const occupierInWar =
+					isSep && sides.some((s) => s?.some((x) => x.id === c.targetId));
+				const canSparkNow = occupierInWar || summary.freeSideSlots >= 2;
 				const titleBtn = el("button", {
 					className: "wa-crisis-title",
-					text: `${c.aggressorName} — ${c.targetName}`,
-					attrs: { type: "button", title: "Pan camera to contested border" },
+					text: isSep
+						? `${c.aggressorName} Uprising (${c.targetName})`
+						: `${c.aggressorName} — ${c.targetName}`,
+					attrs: {
+						type: "button",
+						title: isSep
+							? "Pan camera to unrest heartland"
+							: "Pan camera to contested border",
+					},
 				});
 				titleBtn.onclick = () => panToLatLng(c.borderLat, c.borderLng, 4.8);
 
 				const sparkBtn = el("button", {
 					className: "wa-mini-action wa-mini-action--spark",
-					text: "Spark",
+					text: isSep ? "Rise Up" : "Spark",
 					attrs: {
 						type: "button",
-						disabled: summary.freeSideSlots < 2,
-						title:
-							summary.freeSideSlots >= 2
-								? "Escalate immediately to war"
-								: "All 8 war side slots are in use",
+						disabled: !canSparkNow,
+						title: canSparkNow
+							? isSep
+								? "Trigger independence uprising immediately"
+								: "Escalate immediately to war"
+							: "All 8 war side slots are in use",
 					},
 				});
 				sparkBtn.onclick = () => liveWorld.sparkCrisisNow(c.id);
@@ -5160,6 +5346,9 @@ export const inspectColorPicker = /** @type {HTMLInputElement} */ (
 export const inspectPaintBtn = /** @type {HTMLButtonElement} */ (
 	document.getElementById("inspect-paint-btn")
 );
+export const inspectPaintCoreBtn = /** @type {HTMLButtonElement | null} */ (
+	document.getElementById("inspect-paint-core-btn")
+);
 export const inspectAnnexClickBtn = /** @type {HTMLButtonElement} */ (
 	document.getElementById("inspect-annex-click-btn")
 );
@@ -7255,6 +7444,7 @@ function handleCountryClickOwned(
 	if (
 		gameState === "EDITOR_ACTIVE" ||
 		gameState === "EDITOR_PAINTING" ||
+		gameState === "EDITOR_PAINTING_CORE" ||
 		gameState === "EDITOR_FILLING" ||
 		gameState === "EDITOR_FILLING_TERRAIN"
 	) {
@@ -9389,6 +9579,8 @@ inspector_controls.bindInspectFlagInputChange();
 inspector_controls.bindInspectColorPickerInput();
 
 inspector_controls.bindInspectPaintBtnClick();
+
+inspector_controls.bindInspectPaintCoreBtnClick();
 
 inspector_controls.bindInspectAnnexClickBtnClick();
 
