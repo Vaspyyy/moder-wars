@@ -189,6 +189,15 @@ self.onmessage = async ({ data }) => {
 			} else if (cmd.type === "SETTLE_SIDES") {
 				engine.settleSides(cmd.sideMask ?? 0, cmd.ownerPairs || null);
 				pendingFullSync = true;
+			} else if (cmd.type === "SET_DE_JURE_REGION") {
+				engine.setDeJureRegion(
+					cmd.ownerId ?? 0,
+					cmd.oldDeJure ?? 0,
+					cmd.newDeJure ?? 0,
+				);
+			} else if (cmd.type === "CLAIM_UPRISING_CELLS") {
+				engine.claimUprisingCells(cmd.rebelId ?? 0, cmd.occupierId ?? 0);
+				pendingFullSync = true;
 			}
 			publish(true);
 			schedule();

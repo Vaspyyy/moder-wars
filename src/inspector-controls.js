@@ -181,6 +181,25 @@ export function createInspectorControls(runtime) {
 		});
 	}
 
+	function bindInspectPaintCoreBtnClick() {
+		if (!runtime.inspectPaintCoreBtn) return;
+		runtime.inspectPaintCoreBtn.addEventListener("click", () => {
+			if (runtime.editingCountryId <= 0) return;
+			runtime.gameState = "EDITOR_PAINTING_CORE";
+			runtime.statusText.innerText =
+				"PAINTING CORES (Drag to claim de jure territory)";
+			runtime.countryInspector.style.display = "none";
+			runtime.map.getContainer().classList.add("painting-cursor");
+			runtime.editorPaintBtn.style.display = "block";
+			runtime.editorFillBtn.style.display = "block";
+			runtime.editorUnclaimBtn.style.display = "block";
+			runtime.editorPaintBtn.classList.add("active");
+			runtime.brushControls.style.display = "flex";
+			// Switch to Diplomacy mode so non-core vs core hatching updates live while painting.
+			runtime.setMapMode?.(4);
+		});
+	}
+
 	function bindInspectAnnexClickBtnClick() {
 		runtime.inspectAnnexClickBtn.addEventListener("click", () => {
 			if (runtime.editingCountryId <= 0) return;
@@ -539,6 +558,7 @@ export function createInspectorControls(runtime) {
 		bindInspectFlagInputChange,
 		bindInspectColorPickerInput,
 		bindInspectPaintBtnClick,
+		bindInspectPaintCoreBtnClick,
 		bindInspectAnnexClickBtnClick,
 		bindAnnexCountryBtnClick,
 		bindAddAllyBtnClick,

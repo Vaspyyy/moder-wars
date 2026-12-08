@@ -9,7 +9,10 @@ export function createEditorToolControls(runtime) {
 
 	function bindEditorPaintBtnClick() {
 		runtime.editorPaintBtn.addEventListener("click", () => {
-			if (runtime.gameState === "EDITOR_PAINTING") {
+			if (
+				runtime.gameState === "EDITOR_PAINTING" ||
+				runtime.gameState === "EDITOR_PAINTING_CORE"
+			) {
 				runtime.gameState = "EDITOR_ACTIVE";
 				runtime.statusText.innerText = "Map Editor";
 				runtime.editorPaintBtn.classList.remove("active");

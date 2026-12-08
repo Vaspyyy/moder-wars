@@ -157,6 +157,7 @@ const ID_SPACE = 65536;
  * @property {Map<number, number>|Record<number, number>|null} [casualtiesByCountry]
  * @property {Map<number, number>|Record<number, number>|null} [capitalsTakenByCountry]
  * @property {Map<number, Set<number>>|null} [seaNeighbors]
+ * @property {Array<{ claimant: number, target: number, regionKeywords?: string[], label?: string }>|null} [claims]
  */
 
 /**
@@ -198,6 +199,38 @@ export function runPeaceConference(input) {
 	const casualtiesByCountry = input.casualtiesByCountry || null;
 	const capitalsTakenByCountry = input.capitalsTakenByCountry || null;
 	const seaNeighbors = input.seaNeighbors || null;
+	/** @type {Map<string, { keywords: string[] }>} */
+	const claimsByPair = new Map();
+	if (Array.isArray(input.claims)) {
+		for (const cl of input.claims) {
+			const claimant = cl?.claimant | 0;
+			const target = cl?.target | 0;
+			if (!(claimant > 0) || !(target > 0) || claimant === target) continue;
+			const key = `${claimant}:${target}`;
+			let rec = claimsByPair.get(key);
+			if (!rec) {
+				rec = { keywords: [] };
+				claimsByPair.set(key, rec);
+			}
+			for (const raw of Array.isArray(cl.regionKeywords)
+				? cl.regionKeywords
+				: []) {
+				const kw = String(raw || "")
+					.trim()
+					.toLowerCase();
+				if (kw.length >= 2 && !rec.keywords.includes(kw)) {
+					rec.keywords.push(kw);
+				}
+			}
+		}
+	}
+	const regionMatchesClaim = (regName, claimant, target) => {
+		if (!regName) return false;
+		const rec = claimsByPair.get(`${claimant}:${target}`);
+		if (!rec || rec.keywords.length === 0) return false;
+		const norm = String(regName).toLowerCase();
+		return rec.keywords.some((kw) => norm.includes(kw));
+	};
 
 	const len = Math.min(ctrl.length, w * h);
 	const finalOwner = new Uint16Array(ctrl);
@@ -435,6 +468,9 @@ export function runPeaceConference(input) {
 		const loserIso = isoOf(loser);
 		const leadIso = isoOf(lead);
 		const coreClaimFrac = deJureWinnerCells[loser] / Math.max(1, total);
+		const hasSecondaryClaim = victorIds.some((v) =>
+			claimsByPair.has(`${v}:${loser}`),
+		);
 		const isReunification =
 			coreClaimFrac >= 0.3 ||
 			isReunificationPair(loserIso, leadIso) ||
@@ -513,6 +549,9 @@ export function runPeaceConference(input) {
 				// Partial non-capitulation victory: redraw borders around occupied regions; stay independent.
 				kind = "cede";
 				budgetShare = Math.max(ANNEX_SHARE, Math.min(0.72, occupiedFrac * 0.9));
+			}
+			if (hasSecondaryClaim && kind === "cede") {
+				budgetShare = Math.min(0.88, budgetShare + 0.15);
 			}
 		}
 
@@ -820,6 +859,8 @@ export function runPeaceConference(input) {
 
 			for (const reg of f.regions) {
 				if (reg.claimedBy) continue;
+				const matchesClaim = regionMatchesClaim(reg.name, turnVictor, loser);
+				const hasPairClaim = claimsByPair.has(`${turnVictor}:${loser}`);
 
 				if (f.kind === "puppet") {
 					if (reg.isCapital) continue;
@@ -834,7 +875,8 @@ export function runPeaceConference(input) {
 				} else if (f.kind === "cede") {
 					const winnerOccFrac =
 						reg.totalWinnerOcc / Math.max(1, reg.cells.length);
-					const minOcc = peaceStyle === "conquest" ? 0.4 : 0.5;
+					let minOcc = peaceStyle === "conquest" ? 0.4 : 0.5;
+					if (matchesClaim) minOcc = Math.min(minOcc, 0.35);
 					if (winnerOccFrac < minOcc) continue;
 					// Keep the surviving state's capital unless winners overwhelmingly hold territory
 					if (
@@ -900,6 +942,8 @@ export function runPeaceConference(input) {
 				const bidScore =
 					occShare * 4.5 +
 					djShare * 6.0 +
+					(matchesClaim ? 18.0 : 0.0) +
+					(hasPairClaim ? 2.2 : 0.0) +
 					metrics.naturalLoserBorderFrac * 2.5 -
 					(occShare < 0.25 ? metrics.crossedBarrierFrac * 1.2 : 0) +
 					compactness +

@@ -233,6 +233,12 @@ interface WasmExports {
 	mw_set_persistent_mode?(enabled: number): void;
 	mw_settle_buf_ptr?(len: number): number;
 	mw_settle_sides?(sideMask: number, len: number): number;
+	mw_set_de_jure_region?(
+		ownerId: number,
+		oldDeJure: number,
+		newDeJure: number,
+	): number;
+	mw_claim_uprising_cells?(rebelId: number, occupierId: number): number;
 	mw_join_war?(
 		countryId: number,
 		side: number,
@@ -674,6 +680,25 @@ export class WasmSimulationEngine {
 		for (let i = 0; i < pairs.length; i += 2) {
 			this.ex.mw_paint_cell(pairs[i], pairs[i + 1]);
 		}
+	}
+
+	/** Integrate conquered cells in WASM (`de_jure` flips from `oldDeJure` to `newDeJure`). */
+	setDeJureRegion(ownerId: number, oldDeJure: number, newDeJure: number) {
+		if (typeof this.ex.mw_set_de_jure_region !== "function") return 0;
+		return this.ex.mw_set_de_jure_region(
+			Math.max(0, Math.round(ownerId)),
+			Math.max(0, Math.round(oldDeJure)),
+			Math.max(0, Math.round(newDeJure)),
+		);
+	}
+
+	/** Transfer unintegrated `de_jure` cells from `occupierId` back to `rebelId` for an uprising. */
+	claimUprisingCells(rebelId: number, occupierId: number) {
+		if (typeof this.ex.mw_claim_uprising_cells !== "function") return 0;
+		return this.ex.mw_claim_uprising_cells(
+			Math.max(0, Math.round(rebelId)),
+			Math.max(0, Math.round(occupierId)),
+		);
 	}
 
 	spawnUnit(u: WasmUnitInit) {

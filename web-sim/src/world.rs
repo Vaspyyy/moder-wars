@@ -932,7 +932,12 @@ impl World {
         for (ci, city) in self.cities.iter().enumerate() {
             if city.sovereign_id == id {
                 own_cities.push(ci as u32);
-                industry += (city.pop as f64).max(50_000.0);
+                let w = (city.pop as f64).max(50_000.0);
+                industry += if self.is_core_cell(city.cell as usize, id) {
+                    w
+                } else {
+                    w * 0.5
+                };
             }
         }
         own_cities.sort_by(|&a, &b| {
@@ -1463,8 +1468,12 @@ impl World {
             let on_friendly_land = !at_sea && cell_side == side as i8;
             let on_sovereign_home =
                 on_friendly_land && cidx >= 0 && self.grid.sovereign[cidx as usize] == country;
-            if on_sovereign_home {
-                // Baseline homeland defender advantage (local knowledge, prepared roads & depots)
+            let on_core_soil = !at_sea && cidx >= 0 && self.is_core_cell(cidx as usize, country);
+            let on_de_jure_home =
+                !at_sea && cidx >= 0 && self.grid.de_jure[cidx as usize] == country;
+            let on_non_core_sovereign = on_sovereign_home && !on_core_soil;
+            if on_sovereign_home && on_core_soil {
+                // Full homeland defender advantage on core soil (local knowledge, prepared depots)
                 taken_mult *= 0.84;
                 let cid_u = country as usize;
                 if cid_u < self.country_slot.len() {
@@ -1481,6 +1490,13 @@ impl World {
                         }
                     }
                 }
+            } else if on_non_core_sovereign {
+                // Unintegrated conquered territory offers weaker defender grit and no desperation surge
+                taken_mult *= 0.94;
+            } else if on_de_jure_home {
+                // Liberating lost de jure homeland boosts morale and offensive push
+                taken_mult *= 0.90;
+                dealt_mult *= 1.08;
             }
             if on_river && kind != UNIT_KIND_AMPHIBIOUS {
                 if on_friendly_land {
@@ -1659,17 +1675,30 @@ impl World {
             } else {
                 self.units.flags[i] &= !UNIT_FLAG_ENCIRCLED;
                 self.units.encircled_ticks[i] = 0;
+                // Partisan logistics friction on unintegrated non-core territory slows overextended empires.
+                let eff_supply_dist = if on_non_core_sovereign {
+                    supply_dist.saturating_add(3)
+                } else if !on_friendly_land && !on_de_jure_home {
+                    supply_dist.saturating_add(2)
+                } else {
+                    supply_dist
+                };
                 // Overstretched logistics (>5 coarse hops from friendly city/hub) visibly slows deep offensives
-                if supply_dist > 5 {
-                    let stretch = ((supply_dist - 5) as f32 * 0.028).min(0.42);
+                if eff_supply_dist > 5 {
+                    let stretch = ((eff_supply_dist - 5) as f32 * 0.028).min(0.45);
                     speed_mult *= 1.0 - stretch;
                     dealt_mult *= 1.0 - stretch * 0.78;
                 }
                 // Recover Organization when out of combat and supplied
                 if self.tick.saturating_sub(self.units.last_combat_tick[i]) > 4 {
-                    let mut rec = 0.86 * (1.0 - (supply_dist.min(24) as f32) * 0.024) * ws_org_mult;
-                    if on_sovereign_home {
+                    let mut rec =
+                        0.86 * (1.0 - (eff_supply_dist.min(24) as f32) * 0.024) * ws_org_mult;
+                    if on_sovereign_home && on_core_soil {
                         rec *= 1.15;
+                    } else if on_de_jure_home {
+                        rec *= 1.12;
+                    } else if on_non_core_sovereign {
+                        rec *= 0.88;
                     }
                     if doctrine == DOCTRINE_GUERRILLA && on_friendly_land {
                         rec *= 1.3;
@@ -2337,6 +2366,80 @@ impl World {
         }
     }
 
+    /// True when `idx` is core soil of `country` (or has no explicit `de_jure` owner set).
+    #[inline]
+    pub fn is_core_cell(&self, idx: usize, country: u16) -> bool {
+        if idx >= self.grid.de_jure.len() {
+            return true;
+        }
+        let dj = self.grid.de_jure[idx];
+        dj == 0 || dj == country
+    }
+
+    /// Integrate conquered cells in WASM: update `de_jure` to `new_de_jure` wherever
+    /// `sovereign == owner_id && de_jure == old_de_jure`. Returns count updated.
+    pub fn set_de_jure_region(&mut self, owner_id: u16, old_de_jure: u16, new_de_jure: u16) -> u32 {
+        if owner_id == 0 || old_de_jure == 0 || new_de_jure == 0 {
+            return 0;
+        }
+        let len = self.grid.len();
+        let mut updated = 0u32;
+        for i in 0..len {
+            if self.grid.is_land(i)
+                && self.grid.sovereign[i] == owner_id
+                && self.grid.de_jure[i] == old_de_jure
+            {
+                self.grid.de_jure[i] = new_de_jure;
+                updated += 1;
+            }
+        }
+        updated
+    }
+
+    /// Re-establish a rebel/liberated nation on its unintegrated `de_jure` heartland currently
+    /// held by `occupier_id`. Flips ownership, sovereignty, and cities to `rebel_id` so the
+    /// caller can immediately invoke `join_war` for the independence war.
+    pub fn claim_uprising_cells(&mut self, rebel_id: u16, occupier_id: u16) -> u32 {
+        if rebel_id == 0 || occupier_id == 0 || rebel_id == occupier_id {
+            return 0;
+        }
+        let len = self.grid.len();
+        let mut claimed = 0u32;
+        for i in 0..len {
+            if self.grid.is_land(i)
+                && self.grid.sovereign[i] == occupier_id
+                && self.grid.de_jure[i] == rebel_id
+            {
+                self.grid.sovereign[i] = rebel_id;
+                self.grid.owner[i] = rebel_id;
+                self.grid.flags[i] |= FLAG_WARZONE;
+                claimed += 1;
+            }
+        }
+        if claimed == 0 {
+            return 0;
+        }
+        for city in &mut self.cities {
+            let cell = city.cell as usize;
+            if cell < len && self.grid.sovereign[cell] == rebel_id {
+                city.sovereign_id = rebel_id;
+            }
+        }
+        // Reset any stale capitulated slot so `join_war` accepts the reborn nation cleanly.
+        let r_uid = rebel_id as usize;
+        if r_uid < self.country_slot.len() {
+            let slot = self.country_slot[r_uid];
+            if slot != u16::MAX && self.countries[slot as usize].side < 0 {
+                let c = &mut self.countries[slot as usize];
+                c.active = false;
+                c.last_side = -1;
+            }
+        }
+        self.grid.rebuild_derived();
+        self.grid.full_dirty = true;
+        claimed
+    }
+
     #[inline]
     fn is_land_at(&self, lat: f32, lng: f32) -> bool {
         self.grid
@@ -2371,12 +2474,17 @@ impl World {
             }
             if let Some(slot) = self.slot_of(holder) {
                 let w = (city.pop as f64).max(50_000.0);
-                // Captured factories run at half efficiency
-                industry_now[slot] += if city.sovereign_id == holder {
-                    w
+                let is_core = self.is_core_cell(city.cell as usize, holder);
+                // Core cities produce 100%; unintegrated non-core sovereign cities run at 50%;
+                // wartime occupied cities run at 78% if liberating own core, 38% if foreign.
+                let mult = if city.sovereign_id == holder {
+                    if is_core { 1.0 } else { 0.50 }
+                } else if is_core {
+                    0.78
                 } else {
-                    w * 0.5
+                    0.38
                 };
+                industry_now[slot] += w * mult;
             }
         }
         let mut armor_units = vec![0u32; n];
@@ -2608,7 +2716,24 @@ impl World {
                 continue;
             }
             let retained = (controlled as f64 / c.initial_cells.max(1) as f64).clamp(0.1, 1.5);
-            let mut trickle = c.pop * 0.000012 * retained;
+            // Non-core sovereign cities contribute reduced conscription (~45%) until integrated.
+            let mut held_cities = 0u32;
+            let mut core_cities = 0u32;
+            for &ci in &c.own_city_indices {
+                let cell = self.cities[ci as usize].cell as usize;
+                if cell < self.grid.len() && self.grid.owner[cell] == c.id {
+                    held_cities += 1;
+                    if self.is_core_cell(cell, c.id) {
+                        core_cities += 1;
+                    }
+                }
+            }
+            let core_mult = if held_cities > 0 {
+                0.45 + 0.55 * (core_cities as f64 / held_cities as f64)
+            } else {
+                1.0
+            };
+            let mut trickle = c.pop * 0.000012 * retained * core_mult;
             if c.capital_lost {
                 trickle *= 0.45;
             }
@@ -4678,6 +4803,75 @@ mod tests {
         assert!(
             max_flips_per_cell <= 2,
             "no single frontline cell should flip repeatedly over 64 ticks (got {max_flips_per_cell})"
+        );
+    }
+
+    #[test]
+    fn non_core_cities_and_uprising_de_jure_integration_work() {
+        let mut w = World::new(80, 40, 0.25, 2026);
+        w.persistent_mode = true;
+        // Country 1 holds its own core (x=10..26) PLUS unintegrated country 3 core (x=26..42).
+        for y in 10..30 {
+            for x in 10..26 {
+                let idx = y * 80 + x;
+                w.grid.flags[idx] = FLAG_LAND | FLAG_WARZONE;
+                w.grid.owner[idx] = 1;
+                w.grid.sovereign[idx] = 1;
+                w.grid.de_jure[idx] = 1;
+            }
+            for x in 26..42 {
+                let idx = y * 80 + x;
+                w.grid.flags[idx] = FLAG_LAND | FLAG_WARZONE;
+                w.grid.owner[idx] = 1;
+                w.grid.sovereign[idx] = 1;
+                w.grid.de_jure[idx] = 3;
+            }
+            for x in 42..58 {
+                let idx = y * 80 + x;
+                w.grid.flags[idx] = FLAG_LAND | FLAG_WARZONE;
+                w.grid.owner[idx] = 2;
+                w.grid.sovereign[idx] = 2;
+                w.grid.de_jure[idx] = 2;
+            }
+        }
+        w.add_city(20 * 80 + 18, 1, 1_000_000, true); // core city of 1
+        w.add_city(20 * 80 + 34, 1, 1_000_000, false); // non-core city (de_jure = 3)
+        w.add_city(20 * 80 + 50, 2, 1_000_000, true); // core city of 2
+        w.finalize_init();
+        w.set_hostile(0, 1, true);
+        assert!(w.join_war(1, 0, 10_000_000.0, 20_000.0) > 0);
+        assert!(w.join_war(2, 1, 10_000_000.0, 20_000.0) > 0);
+
+        let slot1 = w.slot_of(1).unwrap();
+        // Effective initial industry of 1 = 1M (core) + 0.5M (non-core) = 1.5M
+        assert!(
+            (w.countries[slot1].initial_industry - 1_500_000.0).abs() < 1.0,
+            "non-core city contributes 50% industry: got {}",
+            w.countries[slot1].initial_industry
+        );
+
+        // Integrating de_jure=3 -> 1 raises industry above initial base (>130%)
+        let integrated = w.set_de_jure_region(1, 3, 1);
+        assert_eq!(integrated, 20 * 16);
+        w.update_war_economy();
+        assert!(
+            w.countries[slot1].industry > 130.0,
+            "integrating non-core city boosts industrial output to full capacity (got {})",
+            w.countries[slot1].industry
+        );
+
+        // Re-mark a separatist core for country 4 and verify uprising cell claim + join_war
+        for y in 12..24 {
+            for x in 12..20 {
+                w.grid.de_jure[y * 80 + x] = 4;
+            }
+        }
+        let rebel_cells = w.claim_uprising_cells(4, 1);
+        assert_eq!(rebel_cells, 12 * 8);
+        w.set_hostile(2, 0, true);
+        assert!(
+            w.join_war(4, 2, 4_000_000.0, 12_000.0) > 0,
+            "rebel nation musters brigades immediately on claimed uprising cells"
         );
     }
 }

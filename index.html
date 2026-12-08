@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' blob:; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; worker-src 'self';">
-    <title>MW-V1.2.1</title>
+    <title>MW-V1.3.0</title>
     <link rel="stylesheet" href="styles/style.css">
 </head>
 <body>
@@ -1221,6 +1221,14 @@
             <span class="inspector-relation-label">Subjects</span>
             <span id="inspector-subjects-list" class="inspector-subjects-text"></span>
         </div>
+        <div id="inspector-core-display" class="inspector-relation-chip inspector-core-chip" style="display: none">
+            <span class="inspector-relation-label">Unintegrated</span>
+            <span id="inspector-core-text" class="inspector-subjects-text inspector-core-text"></span>
+        </div>
+        <div id="inspector-claims-display" class="inspector-relation-chip" style="display: none">
+            <span id="inspector-claims-label" class="inspector-relation-label">Claims</span>
+            <span id="inspector-claims-text" class="inspector-subjects-text"></span>
+        </div>
 
         <div id="mid-war-recruitment" class="inspector-card" style="display: none">
             <div class="inspector-card-title" id="mid-war-recruitment-title">Join Active Conflict</div>
@@ -1245,8 +1253,9 @@
                         <button id="inspect-fetch-flag-btn" class="mini-btn" type="button">Fetch Modern</button>
                     </div>
                 </div>
-                <div class="inspector-btn-grid">
+                <div class="inspector-btn-grid inspector-btn-grid-3">
                     <button id="inspect-paint-btn" class="start-btn" type="button">Paint</button>
+                    <button id="inspect-paint-core-btn" class="start-btn" type="button" title="Paint de jure core claims without changing current borders">Paint Core</button>
                     <button id="inspect-annex-click-btn" class="start-btn" type="button">Annex Click</button>
                 </div>
             </div>

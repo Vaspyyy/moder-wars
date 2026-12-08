@@ -5588,6 +5588,15 @@ body.timelapse-active #game-status {
 	white-space: nowrap;
 }
 
+.inspector-core-chip {
+	border-color: rgba(226, 146, 68, 0.38);
+	background: rgba(34, 22, 14, 0.74);
+}
+
+.inspector-core-text {
+	color: #f6c98e;
+}
+
 .inspector-card {
 	margin: 0 0 8px;
 	padding: 8px 9px;
@@ -5749,6 +5758,16 @@ body.timelapse-active #game-status {
 	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
 	gap: 6px;
+}
+
+.inspector-btn-grid-3 {
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 5px;
+}
+
+.inspector-btn-grid-3 .start-btn {
+	font-size: 9.5px;
+	padding: 6px 4px;
 }
 
 .inspector-drawers {

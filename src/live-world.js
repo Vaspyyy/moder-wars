@@ -325,6 +325,202 @@ for (const [a, b, weight, reason] of CURATED_RIVALRIES) {
 	RIVALRY_LOOKUP.set(key, { weight, reason });
 }
 
+/**
+ * Curated secondary overlapping territorial claims (`[claimantIso, targetIso, label, regionKeywords, weight]`).
+ * Keeps `deJureMap` single-owner (zero per-cell RAM cost) while letting crises, peace conferences,
+ * and the Nation Dossier reflect real-world overlapping territorial claims.
+ * @type {readonly (readonly [string, string, string, readonly string[], number])[]}
+ */
+export const DISPUTED_CLAIMS = Object.freeze([
+	[
+		"CN",
+		"TW",
+		"Taiwan reunification claim",
+		["taiwan", "taipei", "kaohsiung", "taichung", "tainan"],
+		3.4,
+	],
+	[
+		"KR",
+		"KP",
+		"Korean reunification claim",
+		["pyongyang", "hamgyong", "pyongan", "hwanghae", "kangwon"],
+		3.6,
+	],
+	[
+		"KP",
+		"KR",
+		"Korean reunification claim",
+		["seoul", "busan", "gyeonggi", "gangwon", "gyeongsang"],
+		3.6,
+	],
+	[
+		"RU",
+		"UA",
+		"Donbas & Black Sea claim",
+		["donetsk", "luhansk", "crimea", "zaporizhzhia", "kherson", "donbas"],
+		3.5,
+	],
+	[
+		"UA",
+		"RU",
+		"Crimea & Donbas claim",
+		["crimea", "sevastopol", "donetsk", "luhansk"],
+		3.5,
+	],
+	["PK", "IN", "Jammu & Kashmir claim", ["kashmir", "jammu", "ladakh"], 3.4],
+	[
+		"IN",
+		"PK",
+		"Kashmir claim",
+		["kashmir", "gilgit", "baltistan", "azad"],
+		3.4,
+	],
+	[
+		"CN",
+		"IN",
+		"Himalayan frontier claim",
+		["arunachal", "ladakh", "aksai", "sikkim"],
+		2.8,
+	],
+	[
+		"IN",
+		"CN",
+		"Aksai Chin frontier claim",
+		["aksai", "tibet", "xinjiang"],
+		2.5,
+	],
+	["SY", "IL", "Golan Heights claim", ["golan", "quneitra", "north"], 2.8],
+	[
+		"VE",
+		"GY",
+		"Essequibo territorial claim",
+		["essequibo", "barima", "cuyuni", "potaro", "pomeroon"],
+		3.2,
+	],
+	["AR", "GB", "Malvinas / Falklands claim", ["falkland", "malvinas"], 2.4],
+	[
+		"MA",
+		"DZ",
+		"Western Sahara & Tindouf claim",
+		["tindouf", "bechar", "sahara"],
+		2.6,
+	],
+	[
+		"AZ",
+		"AM",
+		"Zangezur corridor claim",
+		["syunik", "zangezur", "tavush", "gegharkunik"],
+		2.8,
+	],
+	[
+		"RO",
+		"MD",
+		"Bessarabia reunification claim",
+		["moldova", "chisinau", "bessarabia", "transnistria"],
+		2.5,
+	],
+	[
+		"RS",
+		"XK",
+		"Kosovo historical claim",
+		["kosovo", "pristina", "mitrovica"],
+		3.0,
+	],
+	[
+		"ET",
+		"ER",
+		"Red Sea access claim",
+		["assab", "red sea", "massawa", "debub"],
+		2.6,
+	],
+	[
+		"TR",
+		"GR",
+		"Aegean & Thrace claim",
+		["aegean", "thrace", "lesbos", "chios", "rhodes", "evros"],
+		2.3,
+	],
+	["JP", "RU", "Northern Territories claim", ["kuril", "sakhalin"], 2.4],
+	[
+		"SD",
+		"SS",
+		"Abyei border oilfield claim",
+		["abyei", "unity", "upper nile", "hegleg"],
+		2.6,
+	],
+	["SO", "ET", "Ogaden frontier claim", ["somali", "ogaden", "jigjiga"], 2.6],
+	["EG", "SD", "Halaib Triangle claim", ["halaib", "red sea"], 2.3],
+	[
+		"AF",
+		"PK",
+		"Durand Line claim",
+		["khyber", "pakhtunkhwa", "balochistan", "peshawar"],
+		2.6,
+	],
+	[
+		"GT",
+		"BZ",
+		"Belize territorial claim",
+		["belize", "cayo", "toledo", "stann"],
+		2.4,
+	],
+]);
+
+/** Fast ISO-pair lookup for curated directional claims (`"CLAIMANT:TARGET"`). */
+const CURATED_CLAIM_LOOKUP = new Map();
+for (const [
+	claimantIso,
+	targetIso,
+	label,
+	regionKeywords,
+	weight,
+] of DISPUTED_CLAIMS) {
+	CURATED_CLAIM_LOOKUP.set(`${claimantIso}:${targetIso}`, {
+		claimantIso,
+		targetIso,
+		label,
+		regionKeywords,
+		weight,
+	});
+}
+
+/** Historical / linguistic reunification pairs that integrate conquered territory faster. */
+const REUNIFICATION_ISO_SET = new Set([
+	"CN:TW",
+	"KP:KR",
+	"MD:RO",
+	"CY:GR",
+	"CY:TR",
+	"AL:XK",
+	"RS:XK",
+	"GB:IE",
+]);
+
+/**
+ * Estimate peacetime days required to integrate a conquered `origMeta` region into `ownerMeta`
+ * core territory (`~5.5–7y` reunification pairs, `~6–8y` small border strips, `~9–16y` large conquests).
+ * @param {any} ownerMeta
+ * @param {any} origMeta
+ * @param {number} cells
+ * @returns {number}
+ */
+export function estimateIntegrationDays(ownerMeta, origMeta, cells) {
+	const count = Math.max(1, Number(cells) || 1);
+	const iA = isoOf(ownerMeta);
+	const iB = isoOf(origMeta);
+	const pair = iA && iB ? (iA < iB ? `${iA}:${iB}` : `${iB}:${iA}`) : "";
+	if (pair && REUNIFICATION_ISO_SET.has(pair)) {
+		return Math.round(clamp(1950 + count * 1.2, 1950, 2600));
+	}
+	if (count <= 60) {
+		return Math.round(2190 + count * 11);
+	}
+	if (count <= 220) {
+		return Math.round(2850 + (count - 60) * 8.5);
+	}
+	return Math.round(clamp(4210 + Math.sqrt(count - 220) * 105, 4210, 5950));
+}
+
 const GENERIC_CRISIS_REASONS = Object.freeze([
 	"Border demarcation dispute",
 	"Frontier military exercises",
@@ -417,6 +613,8 @@ function shortTagForSide(countries) {
  * @param {{
  *   rng?: () => number,
  *   onSparkWar?: (crisis: any) => boolean | Promise<boolean>,
+ *   onLaunchUprising?: (crisis: any) => boolean | Promise<boolean>,
+ *   onIntegrateRegion?: (info: { ownerId: number, origId: number, ownerName: string, origName: string, cells: number, lat: number, lng: number }) => void,
  *   onPublishNews?: (item: any) => void,
  *   onBumpTension?: (delta: number) => void,
  *   onDecayTension?: (days: number, activeCrisisCount: number, activeWarCount: number) => void,
@@ -445,6 +643,12 @@ export function createLiveWorld(runtime, hooks = {}) {
 	let recentTreaties = [];
 	/** @type {Map<string, { cells: number }>} */
 	const revanchism = new Map();
+	/** @type {Map<string, { ownerId: number, origId: number, cells: number, lat: number, lng: number }>} */
+	const nonCoreHoldings = new Map();
+	/** @type {Map<string, number>} */
+	const integrationProgress = new Map();
+	/** @type {Map<string, { claimantId: number, targetId: number, regionKeywords: string[], label: string, expiresDay: number }>} */
+	const dynamicClaims = new Map();
 	/** @type {Map<number, number>} */
 	const cellCountCache = new Map();
 	/** @type {Map<string, { lat: number, lng: number, aPoints: Array<[number, number]>, bPoints: Array<[number, number]>, sharedEdges: number }>} */
@@ -562,6 +766,7 @@ export function createLiveWorld(runtime, hooks = {}) {
 		cellCountCache.clear();
 		borderCache.clear();
 		revanchism.clear();
+		nonCoreHoldings.clear();
 
 		const ctrl = runtime.worldControlMap;
 		const land = runtime.landMask;
@@ -578,6 +783,8 @@ export function createLiveWorld(runtime, hooks = {}) {
 
 		/** @type {Map<string, { latSum: number, lngSum: number, sinSum: number, cosSum: number, count: number, aPoints: Array<[number, number]>, bPoints: Array<[number, number]>, lo: number }>} */
 		const acc = new Map();
+		/** @type {Map<string, { ownerId: number, origId: number, cells: number, latSum: number, sinSum: number, cosSum: number, samples: number }>} */
+		const ncAcc = new Map();
 
 		for (let y = 0; y < h; y += stride) {
 			const row = y * w;
@@ -588,18 +795,38 @@ export function createLiveWorld(runtime, hooks = {}) {
 				if (land && land[idx] === 0) continue;
 				const id1 = ctrl[idx];
 				if (!(id1 > 0)) continue;
-				cellCountCache.set(
-					id1,
-					(cellCountCache.get(id1) || 0) + stride * stride,
-				);
+				const weightCells = stride * stride;
+				cellCountCache.set(id1, (cellCountCache.get(id1) || 0) + weightCells);
 
 				if (deJure?.length >= total) {
 					const dj = deJure[idx];
 					if (dj > 0 && dj !== id1) {
 						const rKey = `${dj}:${id1}`;
 						const prev = revanchism.get(rKey);
-						if (prev) prev.cells += stride * stride;
-						else revanchism.set(rKey, { cells: stride * stride });
+						if (prev) prev.cells += weightCells;
+						else revanchism.set(rKey, { cells: weightCells });
+
+						const ncKey = `${id1}:${dj}`;
+						let nc = ncAcc.get(ncKey);
+						if (!nc) {
+							nc = {
+								ownerId: id1,
+								origId: dj,
+								cells: 0,
+								latSum: 0,
+								sinSum: 0,
+								cosSum: 0,
+								samples: 0,
+							};
+							ncAcc.set(ncKey, nc);
+						}
+						const lng = (x + 0.5) * stepLng - 180;
+						const rad = (lng * Math.PI) / 180;
+						nc.cells += weightCells;
+						nc.latSum += lat;
+						nc.sinSum += Math.sin(rad);
+						nc.cosSum += Math.cos(rad);
+						nc.samples++;
 					}
 				}
 
@@ -670,6 +897,411 @@ export function createLiveWorld(runtime, hooks = {}) {
 				sharedEdges: rec.count,
 			});
 		}
+
+		for (const [ncKey, nc] of ncAcc) {
+			if (nc.samples <= 0) continue;
+			const lat = nc.latSum / nc.samples;
+			const lng = (Math.atan2(nc.sinSum, nc.cosSum) * 180) / Math.PI;
+			nonCoreHoldings.set(ncKey, {
+				ownerId: nc.ownerId,
+				origId: nc.origId,
+				cells: nc.cells,
+				lat,
+				lng,
+			});
+		}
+		for (const key of integrationProgress.keys()) {
+			if (!nonCoreHoldings.has(key)) integrationProgress.delete(key);
+		}
+	}
+
+	/** Build an uppercase ISO-2 -> countryId lookup from current metadata. */
+	function buildIsoToIdMap() {
+		const map = new Map();
+		const list = runtime.countryMetadata || [];
+		for (let i = 0; i < list.length; i++) {
+			const meta = list[i];
+			if (!meta) continue;
+			const code = isoOf(meta);
+			if (code) map.set(code, (meta.id || i + 1) | 0);
+		}
+		return map;
+	}
+
+	/**
+	 * Record a dynamic post-treaty territorial claim (e.g., lost border provinces) for ~15 years.
+	 * @param {number} claimantId
+	 * @param {number} targetId
+	 * @param {string[]} [regionNames]
+	 * @param {string} [label]
+	 * @param {number} [durationDays]
+	 */
+	function recordDynamicClaim(
+		claimantId,
+		targetId,
+		regionNames = [],
+		label = "",
+		durationDays = 5475,
+	) {
+		const cId = claimantId | 0;
+		const tId = targetId | 0;
+		if (!(cId > 0) || !(tId > 0) || cId === tId) return false;
+		const cleanKeywords = [];
+		for (const raw of Array.isArray(regionNames) ? regionNames : []) {
+			const norm = String(raw || "")
+				.trim()
+				.toLowerCase();
+			if (norm.length >= 2 && !cleanKeywords.includes(norm)) {
+				cleanKeywords.push(norm);
+			}
+		}
+		const key = `${cId}:${tId}`;
+		const prev = dynamicClaims.get(key);
+		const mergedKeywords = prev ? prev.regionKeywords.slice() : [];
+		for (const kw of cleanKeywords) {
+			if (!mergedKeywords.includes(kw)) mergedKeywords.push(kw);
+		}
+		const resolvedLabel =
+			label ||
+			(mergedKeywords.length > 0
+				? `Claim on ${regionNames[0] || mergedKeywords[0]}`
+				: `Territorial claim against ${nameOf(tId)}`);
+		dynamicClaims.set(key, {
+			claimantId: cId,
+			targetId: tId,
+			regionKeywords: mergedKeywords.slice(0, 12),
+			label: resolvedLabel,
+			expiresDay: Math.max(prev?.expiresDay || 0, dayCount + durationDays),
+		});
+		emitChange();
+		return true;
+	}
+
+	/** Look up an active secondary claim (dynamic or curated) directed from `claimantId` -> `targetId`. */
+	function findDirectionalClaim(claimantId, targetId) {
+		const dyn = dynamicClaims.get(`${claimantId}:${targetId}`);
+		if (dyn && dyn.expiresDay > dayCount) {
+			return {
+				claimant: claimantId,
+				target: targetId,
+				label: dyn.label,
+				regionKeywords: dyn.regionKeywords,
+				weight: 2.9,
+				source: "dynamic",
+			};
+		}
+		const iA = isoOf(metaOf(claimantId));
+		const iB = isoOf(metaOf(targetId));
+		if (iA && iB) {
+			const cur = CURATED_CLAIM_LOOKUP.get(`${iA}:${iB}`);
+			if (cur) {
+				return {
+					claimant: claimantId,
+					target: targetId,
+					label: cur.label,
+					regionKeywords: [...cur.regionKeywords],
+					weight: cur.weight,
+					source: "curated",
+				};
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Return all active secondary claims (curated + dynamic) resolved to live country IDs.
+	 * Consumed by `runPeaceConference` and the Nation Dossier.
+	 */
+	function getActiveClaims() {
+		const out = [];
+		const seen = new Set();
+		for (const dyn of dynamicClaims.values()) {
+			if (dyn.expiresDay <= dayCount) continue;
+			if (areAlliedOrRelated(dyn.claimantId, dyn.targetId)) continue;
+			const key = `${dyn.claimantId}:${dyn.targetId}`;
+			seen.add(key);
+			out.push({
+				claimant: dyn.claimantId,
+				target: dyn.targetId,
+				label: dyn.label,
+				regionKeywords: dyn.regionKeywords.slice(),
+				weight: 2.9,
+				source: "dynamic",
+			});
+		}
+		const isoToId = buildIsoToIdMap();
+		for (const [
+			claimantIso,
+			targetIso,
+			label,
+			regionKeywords,
+			weight,
+		] of DISPUTED_CLAIMS) {
+			const cId = isoToId.get(claimantIso) || 0;
+			const tId = isoToId.get(targetIso) || 0;
+			if (!(cId > 0) || !(tId > 0) || cId === tId) continue;
+			if (areAlliedOrRelated(cId, tId)) continue;
+			const key = `${cId}:${tId}`;
+			if (seen.has(key)) continue;
+			seen.add(key);
+			out.push({
+				claimant: cId,
+				target: tId,
+				label,
+				regionKeywords: [...regionKeywords],
+				weight,
+				source: "curated",
+			});
+		}
+		return out;
+	}
+
+	/** Flip all conquered cells belonging to `(ownerId, origId)` into `ownerId` de jure cores. */
+	function completeIntegration(holding) {
+		const { ownerId, origId, cells, lat, lng } = holding;
+		const ctrl = runtime.worldControlMap;
+		const deJure = runtime.deJureMap;
+		const w = runtime.gridWidth | 0;
+		const h = runtime.gridHeight | 0;
+		const total = Math.min(ctrl?.length || 0, deJure?.length || 0, w * h);
+		let flipped = 0;
+		for (let i = 0; i < total; i++) {
+			if (ctrl[i] === ownerId && deJure[i] === origId) {
+				deJure[i] = ownerId;
+				flipped++;
+			}
+		}
+		const key = `${ownerId}:${origId}`;
+		integrationProgress.delete(key);
+		nonCoreHoldings.delete(key);
+		revanchism.delete(`${origId}:${ownerId}`);
+
+		// Cancel any brewing separatist crisis for this now-integrated homeland.
+		crises = crises.filter(
+			(c) =>
+				!(c.isSeparatist && c.targetId === ownerId && c.aggressorId === origId),
+		);
+
+		const ownerName = nameOf(ownerId);
+		const origName = nameOf(origId);
+		hooks.onIntegrateRegion?.({
+			ownerId,
+			origId,
+			ownerName,
+			origName,
+			cells: flipped || cells,
+			lat,
+			lng,
+		});
+		hooks.onPublishNews?.({
+			kind: "diplomacy",
+			major: false,
+			lat,
+			lng,
+			headline: `${ownerName} integrates former ${origName} lands`,
+			subhead: `Administrative integration complete; region is now ${ownerName} core territory.`,
+		});
+		markGeographyDirty();
+	}
+
+	/** Advance peacetime multi-year coring for all non-core conquered holdings. */
+	function advanceIntegration(busy) {
+		if (nonCoreHoldings.size === 0) return;
+		const completed = [];
+		for (const [key, holding] of nonCoreHoldings) {
+			if (busy.has(holding.ownerId)) continue;
+			const midUprising = crises.some(
+				(c) =>
+					c.isSeparatist &&
+					c.targetId === holding.ownerId &&
+					c.aggressorId === holding.origId,
+			);
+			if (midUprising) continue;
+			const nextDays = (integrationProgress.get(key) || 0) + 1;
+			integrationProgress.set(key, nextDays);
+			const neededDays = estimateIntegrationDays(
+				metaOf(holding.ownerId),
+				metaOf(holding.origId),
+				holding.cells,
+			);
+			if (nextDays >= neededDays) {
+				completed.push(holding);
+			}
+		}
+		for (const holding of completed) {
+			completeIntegration(holding);
+		}
+	}
+
+	/**
+	 * Pick an overextended or distracted occupier holding large uncored territory of an annexed
+	 * nation (`< 8` cells remaining) for a separatist / liberation crisis.
+	 */
+	function pickSeparatistCandidate({ force = false } = {}) {
+		if (geographyDirty) rebuildGeographyCache();
+		if (nonCoreHoldings.size === 0) return null;
+		const busy = getActiveCombatantIds();
+		const tension = Number(runtime.geopolitics?.tension || 0);
+
+		/** @type {Map<number, number>} */
+		const totalNonCoreByOwner = new Map();
+		for (const h of nonCoreHoldings.values()) {
+			totalNonCoreByOwner.set(
+				h.ownerId,
+				(totalNonCoreByOwner.get(h.ownerId) || 0) + h.cells,
+			);
+		}
+
+		const candidates = [];
+		for (const [key, h] of nonCoreHoldings) {
+			const minCells = force ? 12 : 45;
+			if (h.cells < minCells) continue;
+			// Only wiped-out or nearly vanished nations launch liberation uprisings;
+			// living neighbors already fight regular revanchist wars across the border.
+			if ((cellCountCache.get(h.origId) || 0) >= 8) continue;
+			if (busy.has(h.origId)) continue;
+			if (isInCrisis(h.origId)) continue;
+			if (crises.some((c) => c.isSeparatist && c.targetId === h.ownerId)) {
+				continue;
+			}
+			if (!force && hasActiveTruce(h.origId, h.ownerId)) continue;
+			if (!metaOf(h.origId)?.name || !metaOf(h.ownerId)?.name) continue;
+
+			const neededDays = estimateIntegrationDays(
+				metaOf(h.ownerId),
+				metaOf(h.origId),
+				h.cells,
+			);
+			const progressFrac = clamp(
+				(integrationProgress.get(key) || 0) / Math.max(1, neededDays),
+				0,
+				1,
+			);
+			if (!force && progressFrac >= 0.82) continue;
+
+			const ownerTotal = Math.max(1, cellCountCache.get(h.ownerId) || 1);
+			const nonCoreShare =
+				(totalNonCoreByOwner.get(h.ownerId) || 0) / ownerTotal;
+			const occupierBusy = busy.has(h.ownerId);
+			const vulnerable =
+				force || occupierBusy || nonCoreShare >= 0.25 || tension >= 65;
+			if (!vulnerable) continue;
+
+			// Need capacity to start either a fresh war (2 free slots) or open a second front (1 free slot / existing enemy side).
+			if (!occupierBusy && getFreeSideSlots().length < 2) {
+				continue;
+			}
+
+			const weight =
+				Math.sqrt(h.cells) *
+				(1.15 - progressFrac) *
+				(occupierBusy ? 2.4 : 1.0) *
+				(1 + nonCoreShare * 1.4);
+			candidates.push({
+				rebelId: h.origId,
+				occupierId: h.ownerId,
+				cells: h.cells,
+				lat: h.lat,
+				lng: h.lng,
+				weight,
+				reason: `${nameOf(h.origId)} independence uprising`,
+			});
+		}
+
+		if (!candidates.length) return null;
+		let totalWeight = 0;
+		for (const c of candidates) totalWeight += c.weight;
+		let roll = rng() * totalWeight;
+		for (const c of candidates) {
+			roll -= c.weight;
+			if (roll <= 0) return c;
+		}
+		return candidates[candidates.length - 1];
+	}
+
+	/** Spawn a brewing separatist / liberation crisis inside an overextended occupier. */
+	function spawnSeparatistCrisis({
+		initialProgress = 14,
+		announce = true,
+		force = false,
+	} = {}) {
+		const pick = pickSeparatistCandidate({ force });
+		if (!pick) return null;
+		const progress = clamp(initialProgress, 1, 95);
+		const stage = crisisStageForProgress(progress);
+		const crisis = {
+			id: nextCrisisId++,
+			aggressorId: pick.rebelId,
+			targetId: pick.occupierId,
+			aggressorName: nameOf(pick.rebelId),
+			targetName: nameOf(pick.occupierId),
+			progress,
+			stage,
+			lastStage: stage,
+			reason: pick.reason,
+			isRevanchist: true,
+			isSeparatist: true,
+			borderLat: pick.lat,
+			borderLng: pick.lng,
+			aggressorPoints: [[pick.lat, pick.lng]],
+			targetPoints: [[pick.lat, pick.lng]],
+			startedDay: dayCount,
+			escalated: false,
+		};
+		crises.push(crisis);
+		lastCrisisSpawnDay = dayCount;
+		refreshGarrisonTargets();
+		hooks.onBumpTension?.(0.9);
+		if (announce) {
+			hooks.onPublishNews?.({
+				kind: "crisis",
+				major: false,
+				lat: crisis.borderLat,
+				lng: crisis.borderLng,
+				headline: `${crisis.aggressorName} unrest flares inside ${crisis.targetName}`,
+				subhead: `Underground resistance organizes across unintegrated ${crisis.aggressorName} lands.`,
+			});
+		}
+		emitChange();
+		return crisis;
+	}
+
+	function getIntegrationStatus(ownerId) {
+		if (geographyDirty) rebuildGeographyCache();
+		const totalCells = cellCountCache.get(ownerId) || 0;
+		const groups = [];
+		let unintegratedCells = 0;
+		for (const [key, h] of nonCoreHoldings) {
+			if (h.ownerId !== ownerId) continue;
+			const neededDays = estimateIntegrationDays(
+				metaOf(ownerId),
+				metaOf(h.origId),
+				h.cells,
+			);
+			const doneDays = integrationProgress.get(key) || 0;
+			const progressPct = Math.round(
+				clamp((doneDays / Math.max(1, neededDays)) * 100, 0, 99),
+			);
+			unintegratedCells += h.cells;
+			groups.push({
+				origId: h.origId,
+				origName: nameOf(h.origId),
+				cells: h.cells,
+				progressPct,
+				daysRemaining: Math.max(0, neededDays - doneDays),
+			});
+		}
+		groups.sort((a, b) => b.cells - a.cells);
+		const unintegratedPct =
+			totalCells > 0
+				? clamp(Math.round((unintegratedCells / totalCells) * 100), 0, 100)
+				: 0;
+		return {
+			totalCells,
+			unintegratedCells,
+			unintegratedPct,
+			groups,
+		};
 	}
 
 	function getBorderInfo(idA, idB) {
@@ -1037,16 +1669,19 @@ export function createLiveWorld(runtime, hooks = {}) {
 		};
 		wars.set(warId, war);
 
-		// Cancel any brewing crises involving nations that just entered this war.
+		// Cancel any brewing bilateral crises involving nations that just entered this war,
+		// while preserving separatist rebellions targeting a newly-distracted occupier.
 		const entered = new Set(initialCombatants.map((c) => c.id));
 		for (const s of sideIndices) {
 			for (const c of runtime.sides?.[s] || []) {
 				if (c?.id > 0) entered.add(c.id);
 			}
 		}
-		crises = crises.filter(
-			(c) => !entered.has(c.aggressorId) && !entered.has(c.targetId),
-		);
+		crises = crises.filter((c) => {
+			if (entered.has(c.aggressorId)) return false;
+			if (entered.has(c.targetId)) return Boolean(c.isSeparatist);
+			return true;
+		});
 		refreshGarrisonTargets();
 
 		if (focusedWarId == null || !wars.has(focusedWarId) || !info.isAutonomous) {
@@ -1185,15 +1820,26 @@ export function createLiveWorld(runtime, hooks = {}) {
 			const bigger = Math.max(strA, strB);
 			const smaller = Math.max(1, Math.min(strA, strB));
 			const ratio = bigger / smaller;
-			// Skip extreme mismatch micro-borders unless a revanchism or curated rivalry exists.
+			// Skip extreme mismatch micro-borders unless a revanchism, claim, or curated rivalry exists.
 			const revAB = revanchism.get(`${idA}:${idB}`)?.cells || 0;
 			const revBA = revanchism.get(`${idB}:${idA}`)?.cells || 0;
+			const claimAB = findDirectionalClaim(idA, idB);
+			const claimBA = findDirectionalClaim(idB, idA);
 			const iA = isoOf(mA);
 			const iB = isoOf(mB);
 			const rKey = iA && iB ? (iA < iB ? `${iA}:${iB}` : `${iB}:${iA}`) : "";
 			const curated = rKey ? RIVALRY_LOOKUP.get(rKey) : null;
 
-			if (ratio > 10 && !curated && revAB < 12 && revBA < 12) continue;
+			if (
+				ratio > 10 &&
+				!curated &&
+				!claimAB &&
+				!claimBA &&
+				revAB < 12 &&
+				revBA < 12
+			) {
+				continue;
+			}
 
 			let weight = 1.0;
 			// Favor balanced, exciting regional contests.
@@ -1204,22 +1850,37 @@ export function createLiveWorld(runtime, hooks = {}) {
 			// Shared frontier length helps ensure clean fighting fronts.
 			weight *= clamp(Math.sqrt(bInfo.sharedEdges / 12), 0.55, 2.2);
 
-			// Curated modern flashpoints feel immediately recognizable.
+			// Curated modern flashpoints & secondary overlapping claims feel immediately recognizable.
 			let reason = "";
 			let isRevanchist = false;
+			let aggressorId = strA >= strB ? idA : idB;
+			let targetId = aggressorId === idA ? idB : idA;
+
 			if (curated) {
 				weight *= curated.weight;
 				reason = curated.reason;
 			}
 			// Revanchism: reclaiming lost de jure core territory after a truce expires!
-			let aggressorId = strA >= strB ? idA : idB;
-			let targetId = aggressorId === idA ? idB : idA;
 			if (revAB >= 12 || revBA >= 12) {
 				isRevanchist = true;
 				weight *= 3.4;
 				aggressorId = revAB >= revBA ? idA : idB;
 				targetId = aggressorId === idA ? idB : idA;
 				reason = `Revanchist claim on ${nameOf(aggressorId)} core lands`;
+			} else if (claimAB || claimBA) {
+				const chosenClaim =
+					claimAB && claimBA
+						? strA >= strB
+							? claimAB
+							: claimBA
+						: claimAB || claimBA;
+				const claimWeight = chosenClaim.weight || 2.5;
+				weight *= curated
+					? Math.max(1.15, claimWeight / curated.weight)
+					: claimWeight;
+				aggressorId = chosenClaim.claimant;
+				targetId = chosenClaim.target;
+				reason = chosenClaim.label;
 			} else if (isPuppet(aggressorId) && !isPuppet(targetId)) {
 				// Independent states initiate crises rather than isolated puppets.
 				const tmp = aggressorId;
@@ -1310,6 +1971,19 @@ export function createLiveWorld(runtime, hooks = {}) {
 
 	function triggerCrisisWar(crisis) {
 		if (!crisis || crisis.escalated) return false;
+		if (crisis.isSeparatist) {
+			const occupierBusy = getActiveCombatantIds().has(crisis.targetId);
+			if (!occupierBusy && getFreeSideSlots().length < 2) {
+				crisis.progress = 96;
+				return false;
+			}
+			crisis.escalated = true;
+			crises = crises.filter((c) => c.id !== crisis.id);
+			refreshGarrisonTargets();
+			const res = hooks.onLaunchUprising?.(crisis);
+			emitChange();
+			return res !== false;
+		}
 		if (getFreeSideSlots().length < 2) {
 			// Hold just below 100% until a side slot frees up.
 			crisis.progress = 96;
@@ -1360,19 +2034,27 @@ export function createLiveWorld(runtime, hooks = {}) {
 		if (!enabled) return;
 		dayCount += 1;
 
-		// Expire old truces & recovery flags.
+		// Expire old truces, recovery flags, and dynamic territorial claims.
 		for (const [key, rec] of truces) {
 			if (rec.expiresDay <= dayCount) truces.delete(key);
 		}
 		for (const [cid, until] of recoveryUntilDay) {
 			if (until <= dayCount) recoveryUntilDay.delete(cid);
 		}
+		for (const [key, rec] of dynamicClaims) {
+			if (rec.expiresDay <= dayCount) dynamicClaims.delete(key);
+		}
+
+		if (geographyDirty) rebuildGeographyCache();
 
 		const cfg = LIVE_WORLD_PACES[pace] || LIVE_WORLD_PACES.balanced;
 		hooks.onDecayTension?.(1, crises.length, wars.size);
 
-		// Remove stale crises whose countries vanished or joined a war independently.
+		// Remove stale crises whose countries vanished or joined a war independently,
+		// and advance autonomous peacetime integration (coring) on conquered lands.
 		const busy = getActiveCombatantIds();
+		advanceIntegration(busy);
+
 		let targetsDirty = false;
 		const surviving = [];
 		const readyToSpark = [];
@@ -1380,7 +2062,20 @@ export function createLiveWorld(runtime, hooks = {}) {
 		const tension = Number(runtime.geopolitics?.tension || 0);
 
 		for (const crisis of crises) {
-			if (
+			if (crisis.isSeparatist) {
+				const holding = nonCoreHoldings.get(
+					`${crisis.targetId}:${crisis.aggressorId}`,
+				);
+				if (
+					crisis.escalated ||
+					busy.has(crisis.aggressorId) ||
+					!holding ||
+					holding.cells < 10
+				) {
+					targetsDirty = true;
+					continue;
+				}
+			} else if (
 				crisis.escalated ||
 				busy.has(crisis.aggressorId) ||
 				busy.has(crisis.targetId) ||
@@ -1392,7 +2087,13 @@ export function createLiveWorld(runtime, hooks = {}) {
 			}
 			const tensionBoost = 0.85 + clamp(tension / 100, 0, 1) * 0.65;
 			const jitter = 0.72 + rng() * 0.62;
-			const revBoost = crisis.isRevanchist ? 1.2 : 1.0;
+			const revBoost = crisis.isSeparatist
+				? busy.has(crisis.targetId)
+					? 1.4
+					: 1.15
+				: crisis.isRevanchist
+					? 1.2
+					: 1.0;
 			crisis.progress = clamp(
 				crisis.progress + cfg.progressPerDay * tensionBoost * jitter * revBoost,
 				0,
@@ -1410,8 +2111,12 @@ export function createLiveWorld(runtime, hooks = {}) {
 						major: false,
 						lat: crisis.borderLat,
 						lng: crisis.borderLng,
-						headline: `${crisis.aggressorName} masses forces along ${crisis.targetName} border`,
-						subhead: `${crisis.reason}. Neighboring garrisons move to high readiness.`,
+						headline: crisis.isSeparatist
+							? `Armed cells mobilize across former ${crisis.aggressorName}`
+							: `${crisis.aggressorName} masses forces along ${crisis.targetName} border`,
+						subhead: crisis.isSeparatist
+							? `${crisis.targetName} garrisons brace for a liberation uprising.`
+							: `${crisis.reason}. Neighboring garrisons move to high readiness.`,
 					});
 				} else if (nextStage === "ULTIMATUM") {
 					hooks.onBumpTension?.(1.4);
@@ -1420,9 +2125,12 @@ export function createLiveWorld(runtime, hooks = {}) {
 						major: false,
 						lat: crisis.borderLat,
 						lng: crisis.borderLng,
-						headline: `Ultimatum issued on the ${crisis.aggressorName}–${crisis.targetName} frontier`,
-						subhead:
-							"Diplomatic channels narrow as divisions occupy staging areas.",
+						headline: crisis.isSeparatist
+							? `${crisis.aggressorName} independence uprising imminent`
+							: `Ultimatum issued on the ${crisis.aggressorName}–${crisis.targetName} frontier`,
+						subhead: crisis.isSeparatist
+							? `Rebel militias seize rural towns across occupied ${crisis.aggressorName}.`
+							: "Diplomatic channels narrow as divisions occupy staging areas.",
 					});
 				}
 			} else if (crisis.stage !== "FRICTION") {
@@ -1431,10 +2139,19 @@ export function createLiveWorld(runtime, hooks = {}) {
 
 			if (crisis.progress >= 100) {
 				const defuseOdds =
-					cfg.defuseChance * clamp(1.15 - tension / 110, 0.25, 1.15);
+					cfg.defuseChance *
+					(crisis.isSeparatist ? 0.6 : 1.0) *
+					clamp(1.15 - tension / 110, 0.25, 1.15);
+				const canLaunchSeparatist =
+					crisis.isSeparatist &&
+					(busy.has(crisis.targetId) ||
+						(wars.size < cfg.maxWars && getFreeSideSlots().length >= 2));
 				if (rng() < defuseOdds) {
 					readyToDefuse.push(crisis.id);
-				} else if (wars.size < cfg.maxWars && getFreeSideSlots().length >= 2) {
+				} else if (
+					canLaunchSeparatist ||
+					(wars.size < cfg.maxWars && getFreeSideSlots().length >= 2)
+				) {
 					readyToSpark.push(crisis);
 					continue;
 				} else {
@@ -1452,20 +2169,31 @@ export function createLiveWorld(runtime, hooks = {}) {
 			triggerCrisisWar(crisis);
 		}
 
-		// Spawn fresh crises if under cap and pace allows autonomous wars.
+		// Spawn fresh crises (including separatist liberation unrest on overextended empires).
 		if (
 			cfg.maxCrises > 0 &&
 			crises.length < cfg.maxCrises &&
-			wars.size + crises.length < cfg.maxWars + 1 &&
-			getFreeSideSlots().length >= 2
+			wars.size + crises.length < cfg.maxWars + 1
 		) {
 			const waitDays =
 				wars.size === 0 && crises.length === 0
 					? Math.min(8, cfg.crisisIntervalDays)
 					: cfg.crisisIntervalDays;
 			if (dayCount - lastCrisisSpawnDay >= waitDays) {
-				spawnCrisis({ initialProgress: 8 + rng() * 14, announce: true });
-				targetsDirty = false;
+				let spawned = null;
+				if (nonCoreHoldings.size > 0 && rng() < 0.35) {
+					spawned = spawnSeparatistCrisis({
+						initialProgress: 12 + rng() * 14,
+						announce: true,
+					});
+				}
+				if (!spawned && getFreeSideSlots().length >= 2) {
+					spawned = spawnCrisis({
+						initialProgress: 8 + rng() * 14,
+						announce: true,
+					});
+				}
+				if (spawned) targetsDirty = false;
 			}
 		}
 
@@ -1526,6 +2254,7 @@ export function createLiveWorld(runtime, hooks = {}) {
 
 	function getCountryLiveInfo(countryId) {
 		if (!(countryId > 0)) return null;
+		if (geographyDirty) rebuildGeographyCache();
 		let war = null;
 		for (const w of wars.values()) {
 			for (const s of w.sideIndices) {
@@ -1561,6 +2290,72 @@ export function createLiveWorld(runtime, hooks = {}) {
 		const garrisonCount = garrisons.filter(
 			(g) => g.countryId === countryId,
 		).length;
+		const integration = getIntegrationStatus(countryId);
+
+		// Gather outbound territorial claims (lost cores + active curated/dynamic claims) & inbound claims.
+		const claims = [];
+		const claimedBy = [];
+		const seenOut = new Set();
+		const seenIn = new Set();
+		for (const [rKey, rec] of revanchism) {
+			if (rec.cells < 8) continue;
+			const sep = rKey.indexOf(":");
+			const origId = Number(rKey.slice(0, sep));
+			const holderId = Number(rKey.slice(sep + 1));
+			if (
+				origId === countryId &&
+				holderId !== countryId &&
+				!seenOut.has(holderId)
+			) {
+				seenOut.add(holderId);
+				claims.push({
+					targetId: holderId,
+					targetName: nameOf(holderId),
+					label: `${nameOf(holderId)} (core)`,
+					source: "core",
+				});
+			} else if (
+				holderId === countryId &&
+				origId !== countryId &&
+				!seenIn.has(origId)
+			) {
+				seenIn.add(origId);
+				claimedBy.push({
+					claimantId: origId,
+					claimantName: nameOf(origId),
+					label: `${nameOf(origId)} (core)`,
+					source: "core",
+				});
+			}
+		}
+		for (const c of getActiveClaims()) {
+			if (
+				c.claimant === countryId &&
+				(cellCountCache.get(c.target) || 0) >= 4 &&
+				!seenOut.has(c.target)
+			) {
+				seenOut.add(c.target);
+				claims.push({
+					targetId: c.target,
+					targetName: nameOf(c.target),
+					label: c.label,
+					source: c.source,
+				});
+			} else if (
+				c.target === countryId &&
+				(cellCountCache.get(c.claimant) || 0) >= 4 &&
+				!seenIn.has(c.claimant)
+			) {
+				seenIn.add(c.claimant);
+				claimedBy.push({
+					claimantId: c.claimant,
+					claimantName: nameOf(c.claimant),
+					label: c.label,
+					source: c.source,
+				});
+			}
+		}
+
 		return {
 			war,
 			crisis,
@@ -1568,6 +2363,11 @@ export function createLiveWorld(runtime, hooks = {}) {
 			recoveringDays,
 			standingPersonnel,
 			garrisonCount,
+			unintegratedPct: integration.unintegratedPct,
+			unintegratedCells: integration.unintegratedCells,
+			unintegratedGroups: integration.groups,
+			claims,
+			claimedBy,
 		};
 	}
 
@@ -1585,6 +2385,9 @@ export function createLiveWorld(runtime, hooks = {}) {
 		recoveryUntilDay.clear();
 		recentTreaties = [];
 		revanchism.clear();
+		nonCoreHoldings.clear();
+		integrationProgress.clear();
+		dynamicClaims.clear();
 		cellCountCache.clear();
 		borderCache.clear();
 		garrisons = [];
@@ -1639,9 +2442,13 @@ export function createLiveWorld(runtime, hooks = {}) {
 		sparkCrisisNow,
 		defuseCrisisNow,
 		spawnCrisis,
+		spawnSeparatistCrisis,
 		hasActiveTruce,
 		getBorderInfo,
 		getCountryLiveInfo,
+		getActiveClaims,
+		recordDynamicClaim,
+		getIntegrationStatus,
 		getSummary: () => ({
 			enabled,
 			pace,
