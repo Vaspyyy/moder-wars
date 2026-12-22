@@ -163,10 +163,30 @@ assert.match(
 	css,
 	/\.hud-footer\s*\{[\s\S]*?left:\s*14px;[\s\S]*?right:\s*auto;[\s\S]*?bottom:\s*14px;/,
 );
+assert.match(css, /#editor-toolbox\.status-panel\s*\{\s*top:\s*var\(--bar\);/);
 assert.match(
 	css,
-	/#country-inspector,\s*#city-inspector\s*\{[\s\S]*?top:\s*66px;[\s\S]*?right:\s*14px;/,
+	/#country-inspector,\s*#city-inspector\s*\{[\s\S]*?top:\s*calc\(var\(--bar\) \+ 10px\);[\s\S]*?right:\s*14px;/,
 );
+
+// A live world uses the left slot for instructions while choosing peace terms.
+const toggle = { hidden: false };
+const hud = vm.createContext({
+	document: {
+		getElementById: (id) => (id === "affairs-toggle" ? toggle : null),
+	},
+	gameState: "SIMULATING",
+	liveWorldEnabled: true,
+	simulationClient: { syncControls() {} },
+});
+vm.runInContext(
+	mainSrc.match(/function setGameState\(val\) \{[^}]*\}/)[0],
+	hud,
+);
+for (const state of ["PEACE_SELECT_1", "PEACE_SELECT_2", "SIMULATING"]) {
+	hud.setGameState(state);
+	assert.equal(toggle.hidden, state.startsWith("PEACE_SELECT_"), state);
+}
 assert.match(css, /\.news-masthead\s*\{[\s\S]*?padding:\s*0\s+36px\s+5px\s+0;/);
 assert.match(css, /\.news-close\s*\{[\s\S]*?opacity:\s*0\.78;/);
 

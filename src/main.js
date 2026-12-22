@@ -23,6 +23,7 @@ import {
 	normalizeLiveWorldPace,
 } from "./live-world.js";
 import { createNewspaper } from "./newspaper.js";
+import { renderFollowing } from "./observer.js";
 import {
 	describeClausesSummarized,
 	normalizePeaceStyle,
@@ -55,6 +56,7 @@ const applicationRuntime = createLiveContext(
 	{
 		resetWorldNews: () => resetWorldNews,
 		launchFlashpoint: () => launchFlashpoint,
+		leaveFlashpoint: () => leaveFlashpoint,
 		perf: () => window.__perf,
 		simulationClient: () => simulationClient,
 		editSimulation: () => editSimulation,
@@ -636,6 +638,7 @@ const applicationRuntime = createLiveContext(
 		getCountryHoverInfo: () => getCountryHoverInfo,
 		getCountryLivePersonnel: () => getCountryLivePersonnel,
 		getSideDisplayName: () => getSideDisplayName,
+		getSideDisplayDescriptor: () => getSideDisplayDescriptor,
 		livePersonnelByCountry: () => livePersonnelByCountry,
 		puppetOverlords: () => puppetOverlords,
 		peaceStyle: () => peaceStyle,
@@ -1013,10 +1016,7 @@ const applicationRuntime = createLiveContext(
 		randomWarMode: (value) => {
 			randomWarMode = value;
 		},
-		gameState: (value) => {
-			gameState = value;
-			simulationClient.syncControls();
-		},
+		gameState: setGameState,
 		mapMode: (value) => {
 			mapMode = value;
 		},
@@ -1571,6 +1571,7 @@ let _sparkWarDrawerOpen = false;
 let _suppressOpeningCrisis = false;
 /** War ID currently drilled into full War Overview; `null` keeps compact World Affairs open. */
 let _warDetailsOpenId = null;
+let showAllWars = false;
 /** In-flight silent background WASM warmup promise so the first war never shows a loading screen. */
 let _wasmWarmupPromise = null;
 /** @type {Array<Array<any>> | null} */
@@ -1829,6 +1830,7 @@ async function launchLiveWarInPlace(sideCountryLists, opts = {}) {
 			? { lat: opts.borderLat, lng: opts.borderLng }
 			: liveWorld.getBorderInfo(cleanedLists[0][0].id, cleanedLists[1][0].id);
 
+	if (!opts.isAutonomous) showAllWars = false;
 	const war = liveWorld.registerWar({
 		sideIndices: slots,
 		flashpointId: opts.flashpointId || null,
@@ -2336,8 +2338,17 @@ function openSparkWarDrawer({ preselectCountryId = 0 } = {}) {
 		}
 	}
 	if (setupPanel) {
-		setupPanel.style.display = "block";
+		setupPanel.style.display = "flex";
+		const fp = findFlashpoint(activeFlashpoint);
+		document.getElementById("briefing-bar").hidden = !fp;
+		setupPanel.querySelector(".experiment-kicker").textContent = fp
+			? formatGameDate()
+			: "Plan your conflict";
+		document.getElementById("experiment-setup-title").textContent = fp
+			? fp.title.replace(/ \d{4}$/, "")
+			: "Conflict setup";
 		setupPanel.classList.remove("minimized");
+		minimizeSetupBtn.innerText = "−";
 	}
 	const hudMenu = document.getElementById("hud-menu");
 	if (hudMenu) hudMenu.removeAttribute("open");
@@ -2346,6 +2357,7 @@ function openSparkWarDrawer({ preselectCountryId = 0 } = {}) {
 function closeSparkWarDrawer() {
 	if (!_sparkWarDrawerOpen) return;
 	_sparkWarDrawerOpen = false;
+	document.getElementById("briefing-bar").hidden = true;
 	_pendingConcurrentDraft = null;
 	renderConcurrentDraftBanner();
 	const closeBtn = document.getElementById("close-setup-drawer-btn");
@@ -2469,6 +2481,40 @@ function refreshLiveWorldHud(force = false) {
 	if (!warDeskEl || !affairsEl || !tabsEl || !footerEl) return;
 
 	warDeskEl.style.display = "flex";
+	const focused = liveWorld.getFocusedWar();
+	const toggle = document.getElementById("affairs-toggle");
+	const panel = document.getElementById("following-war");
+	const following = focused && !inspectedWar && !showAllWars;
+	toggle.hidden = false;
+	toggle.querySelector("span").textContent =
+		activeWars.length +
+		(activeWars.length === 1 ? " war" : " wars") +
+		(crises.length
+			? " / " + crises.length + (crises.length === 1 ? " crisis" : " crises")
+			: "");
+	toggle.setAttribute("aria-expanded", String(!following && !inspectedWar));
+	panel.hidden = !following;
+	warDeskEl.classList.toggle("following", Boolean(following));
+	if (following) {
+		if (
+			!force &&
+			now - _lastWarAffairsRenderMs < 420 &&
+			panel.dataset.war === String(focused.id)
+		)
+			return;
+		panel.dataset.war = String(focused.id);
+		_lastWarAffairsRenderMs = now;
+		renderFollowing(
+			panel,
+			focused,
+			getCompactWarMetrics(focused),
+			sides,
+			countryMetadata,
+			sideColors,
+			formatCompactForce,
+		);
+		return;
+	}
 
 	// Primary always-on live view: World Affairs (shows active wars compactly + crises + treaties)
 	if (!inspectedWar) {
@@ -2628,6 +2674,8 @@ function refreshLiveWorldHud(force = false) {
 				titleBtn.onclick = () => {
 					liveWorld.setFocusedWar(w.id);
 					panToWar(w);
+					showAllWars = false;
+					refreshLiveWorldHud(true);
 				};
 
 				const detailsBtn = el("button", {
@@ -2899,6 +2947,7 @@ function refreshLiveWorldHud(force = false) {
 	});
 	backFooterBtn.onclick = () => {
 		_warDetailsOpenId = null;
+		showAllWars = true;
 		refreshLiveWorldHud(true);
 	};
 	const panBtn = el("button", {
@@ -2910,9 +2959,7 @@ function refreshLiveWorldHud(force = false) {
 	footerEl.replaceChildren(backFooterBtn, panBtn);
 }
 
-/** Called after a Conquest scenario loads to enter the always-running HOI4 world view. */
-export function enterLiveWorldAfterLoad() {
-	if (!liveWorldEnabled || gameMode !== "CONQUEST") return;
+function stopLiveWorld() {
 	if (animationFrameId !== null) {
 		cancelAnimationFrame(animationFrameId);
 		animationFrameId = null;
@@ -2921,6 +2968,23 @@ export function enterLiveWorldAfterLoad() {
 	_wasmWarmupPromise = null;
 	_warDetailsOpenId = null;
 	liveWorld.reset({ keepPace: true });
+	showAllWars = false;
+	activeFlashpoint = null;
+}
+
+function leaveFlashpoint() {
+	closeSparkWarDrawer();
+	gameState = "MAIN_MENU";
+	stopLiveWorld();
+	setThemeTrack(null);
+	mapUi.style.display = "none";
+	mainMenu.style.display = "flex";
+}
+
+/** Called after a Conquest scenario loads to enter the always-running HOI4 world view. */
+export function enterLiveWorldAfterLoad() {
+	if (!liveWorldEnabled || gameMode !== "CONQUEST") return;
+	stopLiveWorld();
 	const paceSel = /** @type {HTMLSelectElement | null} */ (
 		document.getElementById("live-world-pace-select")
 	);
@@ -2979,6 +3043,26 @@ export function enterLiveWorldAfterLoad() {
 	}
 }
 
+document.getElementById("affairs-toggle").addEventListener("click", () => {
+	const body = document.getElementById("war-desk-body");
+	if (body.hidden) document.getElementById("war-desk-toggle-btn").click();
+	showAllWars =
+		Boolean(liveWorld.getFocusedWar()) &&
+		(!showAllWars || _warDetailsOpenId != null);
+	_warDetailsOpenId = null;
+	refreshLiveWorldHud(true);
+});
+document
+	.getElementById("following-front")
+	.addEventListener("click", () => panToWar(liveWorld.getFocusedWar()));
+document.getElementById("following-overview").addEventListener("click", () => {
+	const focused = liveWorld.getFocusedWar();
+	if (!focused) return;
+	_warDetailsOpenId = focused.id;
+	refreshLiveWorldHud(true);
+	updateWarOverview(true);
+});
+
 document
 	.getElementById("spark-war-menu-btn")
 	?.addEventListener("click", () => openSparkWarDrawer());
@@ -2987,6 +3071,7 @@ document
 	?.addEventListener("click", () => closeSparkWarDrawer());
 document.getElementById("war-desk-back-btn")?.addEventListener("click", () => {
 	_warDetailsOpenId = null;
+	showAllWars = true;
 	refreshLiveWorldHud(true);
 });
 
@@ -3544,9 +3629,7 @@ async function launchFlashpoint(id) {
 		timeYearInput.value = String(flashpoint.date.year);
 		timeMonthInput.value = String(flashpoint.date.month);
 		timeDayInput.value = String(flashpoint.date.day);
-		for (const input of [timeYearInput, timeMonthInput, timeDayInput]) {
-			input.dispatchEvent(new Event("change", { bubbles: true }));
-		}
+		setGameTimeFromInputs();
 	}
 	activeFlashpoint = flashpoint.id;
 	setThemeTrack(flashpoint.theme);
@@ -5077,6 +5160,8 @@ export function setCustomSatelliteUrl(val) {
 }
 export function setGameState(val) {
 	gameState = val;
+	document.getElementById("affairs-toggle").hidden =
+		!liveWorldEnabled || (val !== "SIMULATING" && val !== "LIVE_PEACE");
 	simulationClient.syncControls();
 }
 export function setGodBombActive(val) {

@@ -1,20 +1,47 @@
+import { findFlashpoint } from "./bookmarks.js";
 import { showAlert, showConfirm } from "./dialogs.js";
+import { localFlagUrl } from "./flags.js";
+import { formatEditorialDate, formatHudDate } from "./format.js";
 import { clearStoredCustomTrack, storeCustomTrack } from "./local-files.js";
+// Only restore scenario-specific controls. Map and display preferences are saved separately.
+export function captureBriefing(runtime) {
+	const { map, peaceTreatiesDisabled, randomWarMode } = runtime;
+	const center = map.getCenter();
+	const zoom = map.getZoom();
+	const controls = runtime.setupPanel.querySelectorAll(
+		"#no-peace-checkbox, #cinematic-mode-checkbox, #setup-posture-select, #time-year-input, #time-month-input, #time-day-input",
+	);
+	const fields = Array.from(controls, (input) => {
+		const key = input.type === "checkbox" ? "checked" : "value";
+		return { input, key, value: input[key] };
+	});
+	return () => {
+		for (const { input, key, value } of fields) input[key] = value;
+		runtime.peaceTreatiesDisabled = peaceTreatiesDisabled;
+		runtime.randomWarMode = randomWarMode;
+		runtime.updateRandomWarButton();
+		map.setView(center, zoom);
+	};
+}
+
 // Controls receive live state and commands; they do not import the application.
 export function createMenuControls(runtime) {
 	function selectScenario(cardId, action) {
-		for (const card of document.querySelectorAll(".scroller-card")) {
+		for (const card of document.querySelectorAll(
+			"#menu-scenario-selector .scroller-card",
+		)) {
 			card.classList.remove("selected");
 			if (card.tagName === "BUTTON") card.setAttribute("aria-pressed", "false");
 		}
 		const selectedCard = document.getElementById(cardId);
 		if (selectedCard) {
 			selectedCard.classList.add("selected");
+			showTheater(selectedCard);
 			if (selectedCard.tagName === "BUTTON")
 				selectedCard.setAttribute("aria-pressed", "true");
 		}
 		if (runtime.enterScenarioBtn) {
-			runtime.enterScenarioBtn.style.display = "block";
+			runtime.enterScenarioBtn.style.display = "inline-flex";
 			runtime.queuedScenarioAction = action;
 		}
 		runtime.playClickSound();
@@ -641,16 +668,24 @@ export function createMenuControls(runtime) {
 	}
 
 	function bindFullscreenBtnClick() {
+		const titleButton = document.getElementById("title-fullscreen");
+		const toggle = async () => {
+			try {
+				if (document.fullscreenElement) await document.exitFullscreen();
+				else await document.documentElement.requestFullscreen();
+			} catch (error) {
+				console.warn("Fullscreen unavailable", error);
+			}
+		};
 		document
 			.getElementById("fullscreen-btn")
-			?.addEventListener("click", async () => {
-				try {
-					if (document.fullscreenElement) await document.exitFullscreen();
-					else await document.documentElement.requestFullscreen();
-				} catch (error) {
-					console.warn("Fullscreen unavailable", error);
-				}
-			});
+			?.addEventListener("click", toggle);
+		titleButton?.addEventListener("click", toggle);
+		document.addEventListener("fullscreenchange", () => {
+			titleButton.textContent = document.fullscreenElement
+				? "Exit fullscreen ⛶"
+				: "Fullscreen ⛶";
+		});
 	}
 
 	function bindHudMenuClick() {
@@ -681,33 +716,72 @@ export function createMenuControls(runtime) {
 		}
 	}
 
+	function showTheater(card) {
+		const byId = (id) => document.getElementById(id);
+		const fp = findFlashpoint(card.dataset.flashpoint);
+		const list = card.parentElement;
+		byId("flashpoint-list").hidden = !fp;
+		byId("scenario-list").hidden = Boolean(fp);
+		byId("show-flashpoints").setAttribute("aria-pressed", String(Boolean(fp)));
+		byId("show-scenarios").setAttribute("aria-pressed", String(!fp));
+		byId("theater-art").setAttribute("src", card.querySelector("img").src);
+		byId("theater-date").textContent = fp
+			? formatEditorialDate(fp.date)
+			: card.querySelector(".pdx-scenario-era").textContent;
+		byId("theater-name").textContent = card.querySelector(
+			".scroller-card-name",
+		).textContent;
+		byId("theater-desc").textContent =
+			fp?.blurb ?? card.querySelector(".scroller-card-desc").textContent;
+		byId("theater-prompt").textContent = fp
+			? "Select a flashpoint"
+			: "Select a scenario";
+		const number = (n) => String(n).padStart(2, "0");
+		byId("theater-count").textContent =
+			number(Array.from(list.children).indexOf(card) + 1) +
+			" / " +
+			number(list.childElementCount);
+		const sides = byId("theater-sides");
+		sides.replaceChildren();
+		for (const codes of fp?.sides ?? []) {
+			if (sides.childElementCount) sides.append("vs");
+			const side = document.createElement("span");
+			for (const code of codes) {
+				const flag = document.createElement("img");
+				flag.alt = code;
+				flag.src = localFlagUrl(code);
+				side.append(flag);
+			}
+			sides.append(side);
+		}
+		runtime.enterScenarioBtn.textContent = fp
+			? "Review forces"
+			: "Start scenario";
+	}
+
 	function bindPlayModeBtnClick() {
+		const flashpoints = document.getElementById("show-flashpoints");
+		const scenarios = document.getElementById("show-scenarios");
+		flashpoints.onclick = () =>
+			document
+				.querySelector("#flashpoint-list")
+				.querySelector("button")
+				.click();
+		scenarios.onclick = () =>
+			document.getElementById("scroller-choice-modern").click();
 		runtime.playModeBtn.addEventListener("click", () => {
-			const navMain = document.getElementById("nav-links-container");
-			const selector = document.getElementById("menu-scenario-selector");
-			navMain.style.display = "none";
-			selector.style.display = "flex";
-			selectScenario("scroller-choice-modern", () =>
-				runtime.choiceModernDay.click(),
-			);
+			document.getElementById("nav-links-container").style.display = "none";
+			document.getElementById("menu-scenario-selector").style.display = "flex";
+			flashpoints.click();
+			flashpoints.focus();
 		});
 	}
 
 	function bindBackToNavBtnClick() {
 		document.getElementById("back-to-nav-btn").addEventListener("click", () => {
-			const navMain = document.getElementById("nav-links-container");
-			const selector = document.getElementById("menu-scenario-selector");
-
-			selector.style.opacity = "0";
-			selector.style.transform = "translateX(50px)";
-
-			setTimeout(() => {
-				selector.style.display = "none";
-				selector.style.opacity = "1";
-				selector.style.transform = "none";
-				navMain.style.display = "flex";
-				setTimeout(() => navMain.classList.remove("hidden"), 10);
-			}, 400);
+			document.getElementById("menu-scenario-selector").style.display = "none";
+			document.getElementById("nav-links-container").style.display = "";
+			runtime.playModeBtn.focus();
 		});
 	}
 
@@ -741,11 +815,43 @@ export function createMenuControls(runtime) {
 
 	/** Flashpoint bookmark cards: load Modern World 2026 with a ready line-up. */
 	function bindFlashpointCards() {
+		let restoreBriefing;
 		for (const card of document.querySelectorAll("[data-flashpoint]")) {
 			const id = /** @type {HTMLElement} */ (card).dataset.flashpoint;
+			const fp = findFlashpoint(id);
+			if (!fp) continue;
+			card.querySelector(".scroller-card-name").textContent = fp.title.replace(
+				/ \d{4}$/,
+				"",
+			);
+			card.querySelector(".pdx-scenario-era").textContent = formatHudDate(
+				fp.date,
+			);
 			/** @type {HTMLElement} */ (card).onclick = () =>
-				selectScenario(card.id, () => runtime.launchFlashpoint(id));
+				selectScenario(card.id, () => {
+					restoreBriefing = captureBriefing(runtime);
+					return runtime.launchFlashpoint(id);
+				});
 		}
+
+		// Keep the selected card and browser fullscreen session intact.
+		document.getElementById("return-flashpoints").onclick = async () => {
+			if (
+				!(await showConfirm("Discard this lineup and return to Flashpoints?", {
+					title: "Return to Flashpoints",
+					okLabel: "Leave",
+				}))
+			)
+				return;
+			runtime.leaveFlashpoint();
+			restoreBriefing?.();
+			restoreBriefing = null;
+			const selector = document.getElementById("menu-scenario-selector");
+			selector.style.opacity = "1";
+			selector.style.transform = "none";
+			const selected = selector.querySelector("button.selected");
+			if (selected instanceof HTMLElement) selected.focus();
+		};
 	}
 
 	function bindChoiceModernDayClick() {

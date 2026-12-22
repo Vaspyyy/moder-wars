@@ -170,6 +170,17 @@ export function createNewspaper(documentRef, options = {}) {
 		actions.append(dismissBtn);
 		card.append(actions);
 
+		const expand = el("button", "news-expand", "↗");
+		expand.type = "button";
+		expand.setAttribute?.("aria-label", "Read full dispatch");
+		expand.addEventListener?.("click", () => {
+			card.classList.add("expanded");
+			if (activeMajorTimer !== null) clearTimeout(activeMajorTimer);
+			activeMajorTimer = null;
+			dismissBtn.focus();
+		});
+		card.append(expand);
+
 		majorShowing = card;
 		stack.prepend(card);
 

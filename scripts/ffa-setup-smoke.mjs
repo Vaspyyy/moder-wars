@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { createConflictSetup } from "../src/conflict-setup.js";
+import { getSideDescriptor } from "../src/format.js";
 import { createMenuControls } from "../src/menu-controls.js";
 
 const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
@@ -127,6 +128,7 @@ Object.assign(context, {
 	countryMetadata: [],
 	BUFF_METADATA: { none: {} },
 	estimateUnitsForCountry: () => 100,
+	getSideDisplayDescriptor: (_, countries) => getSideDescriptor(countries),
 	influenceLayer: { formatSoldiers: String },
 	getCookie: () => "en",
 	getTranslation: (key) => key,
@@ -145,13 +147,12 @@ const headers = container.children
 	.filter((node) => node.className === "side-col")
 	.map((node) => node.children[0]);
 assert.equal(headers.length, 3);
-assert.equal(
-	headers[1].style.backgroundColor,
-	"rgba(50, 100, 255, 0.12)",
-	"inactive sides keep a colored surface",
-);
+assert.equal(headers[0]["aria-pressed"], "true");
+assert.equal(headers[1]["aria-pressed"], "false");
+assert.equal(headers[1].children[0].textContent, "Germany");
+assert.equal(headers[1].children[1].textContent, "100 troops");
 assert.equal(headers[1].style.color, "#f3efe2");
-assert.equal(headers[1].style.borderColor, "rgba(50, 100, 255, 0.45)");
+assert.equal(headers[1].style.borderLeft, "4px solid rgba(50, 100, 255, 1)");
 button.onclick();
 assert.equal(
 	container.children.length,

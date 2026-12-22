@@ -1,6 +1,6 @@
 // Service Worker — versioned offline shell plus persistent runtime data cache
 
-const CACHE_VERSION = "mw-v1.3.0";
+const CACHE_VERSION = "mw-v1.3.1";
 const APP_SHELL_PREFIX = "mw-app-shell-";
 const RUNTIME_PREFIX = "mw-runtime-";
 const LEGACY_CACHE_PREFIX = "mw-cache-";
@@ -109,12 +109,16 @@ const APP_SHELL_PATHS = [
 	"src/timelapse-theater.js",
 	"src/timelapse.js",
 	"src/translations.js",
+	"src/observer.js",
 	"src/war-overview.js",
 	"src/war-start.js",
 	"src/wasm-sim-adapter.ts",
 	"src/webgl-map-renderer.ts",
 	"src/worker-asset-url.js",
 	"styles/style.css",
+	"styles/observer.css",
+	"assets/fonts/barlow/Barlow-Medium.woff2",
+	"assets/fonts/barlow/BarlowCondensed-SemiBold.woff2",
 	"assets/fonts/playfair-display/latin.woff2",
 	"assets/fonts/playfair-display/latin-ext.woff2",
 	"assets/fonts/playfair-display/cyrillic.woff2",
