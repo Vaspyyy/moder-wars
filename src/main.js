@@ -56,6 +56,7 @@ const applicationRuntime = createLiveContext(
 	{
 		resetWorldNews: () => resetWorldNews,
 		launchFlashpoint: () => launchFlashpoint,
+		leaveFlashpoint: () => leaveFlashpoint,
 		perf: () => window.__perf,
 		simulationClient: () => simulationClient,
 		editSimulation: () => editSimulation,
@@ -1015,10 +1016,7 @@ const applicationRuntime = createLiveContext(
 		randomWarMode: (value) => {
 			randomWarMode = value;
 		},
-		gameState: (value) => {
-			gameState = value;
-			simulationClient.syncControls();
-		},
+		gameState: setGameState,
 		mapMode: (value) => {
 			mapMode = value;
 		},
@@ -2350,6 +2348,7 @@ function openSparkWarDrawer({ preselectCountryId = 0 } = {}) {
 			? fp.title.replace(/ \d{4}$/, "")
 			: "Conflict setup";
 		setupPanel.classList.remove("minimized");
+		minimizeSetupBtn.innerText = "−";
 	}
 	const hudMenu = document.getElementById("hud-menu");
 	if (hudMenu) hudMenu.removeAttribute("open");
@@ -2960,9 +2959,7 @@ function refreshLiveWorldHud(force = false) {
 	footerEl.replaceChildren(backFooterBtn, panBtn);
 }
 
-/** Called after a Conquest scenario loads to enter the always-running HOI4 world view. */
-export function enterLiveWorldAfterLoad() {
-	if (!liveWorldEnabled || gameMode !== "CONQUEST") return;
+function stopLiveWorld() {
 	if (animationFrameId !== null) {
 		cancelAnimationFrame(animationFrameId);
 		animationFrameId = null;
@@ -2973,6 +2970,21 @@ export function enterLiveWorldAfterLoad() {
 	liveWorld.reset({ keepPace: true });
 	showAllWars = false;
 	activeFlashpoint = null;
+}
+
+function leaveFlashpoint() {
+	closeSparkWarDrawer();
+	gameState = "MAIN_MENU";
+	stopLiveWorld();
+	setThemeTrack(null);
+	mapUi.style.display = "none";
+	mainMenu.style.display = "flex";
+}
+
+/** Called after a Conquest scenario loads to enter the always-running HOI4 world view. */
+export function enterLiveWorldAfterLoad() {
+	if (!liveWorldEnabled || gameMode !== "CONQUEST") return;
+	stopLiveWorld();
 	const paceSel = /** @type {HTMLSelectElement | null} */ (
 		document.getElementById("live-world-pace-select")
 	);
@@ -5148,6 +5160,8 @@ export function setCustomSatelliteUrl(val) {
 }
 export function setGameState(val) {
 	gameState = val;
+	document.getElementById("affairs-toggle").hidden =
+		!liveWorldEnabled || (val !== "SIMULATING" && val !== "LIVE_PEACE");
 	simulationClient.syncControls();
 }
 export function setGodBombActive(val) {

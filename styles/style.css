@@ -1986,7 +1986,7 @@ input[type="file"] {
 
 /* Editor Toolbox Bar */
 #editor-toolbox.status-panel {
-	top: 56px;
+	top: var(--bar);
 	min-height: 44px;
 	padding: 6px 14px;
 	flex-wrap: wrap;
@@ -2036,15 +2036,6 @@ input[type="file"] {
 	border-radius: 3px;
 	box-shadow: var(--pdx-panel-shadow);
 	overflow: hidden;
-}
-
-.setup-panel.minimized {
-	width: 248px;
-	max-height: 58px;
-}
-
-.setup-panel.minimized > :not(.experiment-setup-header):not(.pdx-corner) {
-	display: none;
 }
 
 .setup-resize-grip {
@@ -2985,7 +2976,7 @@ body.conflict-active #stats-panel {
 
 #treaty-alert.treaty-alert {
 	position: fixed;
-	top: 66px;
+	top: calc(var(--bar) + 10px);
 	left: 50%;
 	transform: translateX(-50%);
 	z-index: 42;
@@ -3019,7 +3010,7 @@ body.conflict-active #stats-panel {
 .casualty-panel {
 	position: fixed;
 	left: 14px;
-	top: 68px;
+	top: calc(var(--bar) + 10px);
 	z-index: 30;
 	width: 260px;
 	padding: 10px 12px;
@@ -3105,12 +3096,12 @@ body.conflict-active #stats-panel {
 /* Country & City Inspectors */
 #country-inspector,
 #city-inspector {
-	top: 66px;
+	top: calc(var(--bar) + 10px);
 	left: auto;
 	right: 14px;
 	bottom: auto;
 	width: 340px;
-	max-height: calc(100vh - 148px);
+	max-height: calc(100vh - var(--bar) - 30px);
 	overflow-y: auto;
 }
 
@@ -3206,7 +3197,7 @@ body.conflict-active #stats-panel {
 #perf-overlay {
 	position: fixed;
 	left: 14px;
-	top: 66px;
+	top: calc(var(--bar) + 10px);
 	z-index: 95;
 	padding: 4px 10px;
 	border: 1px solid var(--pdx-brass-mid);

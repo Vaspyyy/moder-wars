@@ -809,7 +809,7 @@ export function createMenuControls(runtime) {
 				selectScenario(card.id, () => runtime.launchFlashpoint(id));
 		}
 
-		// Returning from the briefing uses the same clean reset as Main Menu.
+		// Keep the selected card and browser fullscreen session intact.
 		document.getElementById("return-flashpoints").onclick = async () => {
 			if (
 				!(await showConfirm("Discard this lineup and return to Flashpoints?", {
@@ -818,27 +818,13 @@ export function createMenuControls(runtime) {
 				}))
 			)
 				return;
-			try {
-				sessionStorage.setItem(
-					"mw-return-flashpoint",
-					document.querySelector("#flashpoint-list .selected")?.id || "",
-				);
-			} catch {
-				/* Storage is optional. */
-			}
-			location.reload();
+			runtime.leaveFlashpoint();
+			const selector = document.getElementById("menu-scenario-selector");
+			selector.style.opacity = "1";
+			selector.style.transform = "none";
+			const selected = selector.querySelector("button.selected");
+			if (selected instanceof HTMLElement) selected.focus();
 		};
-		let returning;
-		try {
-			returning = sessionStorage.getItem("mw-return-flashpoint");
-			sessionStorage.removeItem("mw-return-flashpoint");
-		} catch {
-			/* Storage is optional. */
-		}
-		if (returning && document.getElementById(returning)?.dataset.flashpoint) {
-			runtime.playModeBtn.click();
-			document.getElementById(returning).click();
-		}
 	}
 
 	function bindChoiceModernDayClick() {

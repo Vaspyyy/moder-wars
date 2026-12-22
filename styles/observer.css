@@ -160,7 +160,9 @@ body.use-system-font {
 	left: 15.6%;
 	width: 84.4%;
 	object-fit: cover;
-	object-position: top;
+	object-position: center bottom;
+	bottom: 15%;
+	height: 85%;
 	z-index: -2;
 }
 #menu-scenario-selector::before {
@@ -222,7 +224,7 @@ body.use-system-font {
 	margin: 0.13em 0 0.22em;
 }
 #theater-desc {
-	max-width: 23em;
+	max-width: 21.5em;
 	font: max(17px, 38 * var(--u)) / 1.42 var(--copy);
 	text-transform: none;
 	letter-spacing: 0;
@@ -341,7 +343,9 @@ body.use-system-font {
 	position: absolute;
 	bottom: 1.3vh;
 	display: flex;
-	gap: 2em;
+	flex-flow: row wrap;
+	align-items: center;
+	justify-content: space-between;
 	left: 5.15vw;
 	right: 5.15vw;
 	background: none;
@@ -355,22 +359,6 @@ body.use-system-font {
 	letter-spacing: 0;
 	text-transform: none;
 }
-#main-menu .pdx-attribution-block {
-	flex-direction: row;
-	gap: 0;
-	flex-wrap: wrap;
-	align-items: center;
-	justify-content: space-between;
-}
-#theater-desc {
-	max-width: 21.5em;
-}
-#theater-art {
-	object-position: center bottom;
-	bottom: 15%;
-	height: 85%;
-}
-
 /* Force review. Keep the roster scrollable independently of Start War. */
 #setup-panel,
 #war-desk,
@@ -468,7 +456,7 @@ body.use-system-font {
 	min-width: 0;
 }
 #setup-panel .setup-sides {
-	flex: 1 1 auto;
+	flex: 1 1 0;
 	overflow: auto;
 	flex-direction: column;
 	max-height: none;
@@ -623,6 +611,8 @@ body.use-system-font {
 }
 #setup-panel .setup-options {
 	order: 2;
+	max-height: 28vh;
+	flex-shrink: 0;
 	border-top: var(--hairline);
 	margin: 0.35em 0;
 }
@@ -650,6 +640,7 @@ body.use-system-font {
 #setup-panel:has(#setup-concurrent-banner:not([hidden])) {
 	height: auto;
 }
+#setup-panel.minimized > :not(header),
 #setup-panel:has(#setup-concurrent-banner:not([hidden]))
 	> :not(header, #setup-concurrent-banner) {
 	display: none !important;
@@ -698,6 +689,10 @@ body.use-system-font {
 }
 #game-status .status-left:has(#affairs-toggle:not([hidden])) .pdx-status-copy {
 	display: none;
+}
+#game-status #status-text {
+	font: var(--caption) var(--copy);
+	white-space: normal;
 }
 #affairs-toggle span {
 	border-left: var(--hairline);
