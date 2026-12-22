@@ -3,6 +3,27 @@ import { showAlert, showConfirm } from "./dialogs.js";
 import { localFlagUrl } from "./flags.js";
 import { formatEditorialDate, formatHudDate } from "./format.js";
 import { clearStoredCustomTrack, storeCustomTrack } from "./local-files.js";
+// Only restore scenario-specific controls. Map and display preferences are saved separately.
+export function captureBriefing(runtime) {
+	const { map, peaceTreatiesDisabled, randomWarMode } = runtime;
+	const center = map.getCenter();
+	const zoom = map.getZoom();
+	const controls = runtime.setupPanel.querySelectorAll(
+		"#no-peace-checkbox, #cinematic-mode-checkbox, #setup-posture-select, #time-year-input, #time-month-input, #time-day-input",
+	);
+	const fields = Array.from(controls, (input) => {
+		const key = input.type === "checkbox" ? "checked" : "value";
+		return { input, key, value: input[key] };
+	});
+	return () => {
+		for (const { input, key, value } of fields) input[key] = value;
+		runtime.peaceTreatiesDisabled = peaceTreatiesDisabled;
+		runtime.randomWarMode = randomWarMode;
+		runtime.updateRandomWarButton();
+		map.setView(center, zoom);
+	};
+}
+
 // Controls receive live state and commands; they do not import the application.
 export function createMenuControls(runtime) {
 	function selectScenario(cardId, action) {
@@ -794,6 +815,7 @@ export function createMenuControls(runtime) {
 
 	/** Flashpoint bookmark cards: load Modern World 2026 with a ready line-up. */
 	function bindFlashpointCards() {
+		let restoreBriefing;
 		for (const card of document.querySelectorAll("[data-flashpoint]")) {
 			const id = /** @type {HTMLElement} */ (card).dataset.flashpoint;
 			const fp = findFlashpoint(id);
@@ -806,7 +828,10 @@ export function createMenuControls(runtime) {
 				fp.date,
 			);
 			/** @type {HTMLElement} */ (card).onclick = () =>
-				selectScenario(card.id, () => runtime.launchFlashpoint(id));
+				selectScenario(card.id, () => {
+					restoreBriefing = captureBriefing(runtime);
+					return runtime.launchFlashpoint(id);
+				});
 		}
 
 		// Keep the selected card and browser fullscreen session intact.
@@ -819,6 +844,8 @@ export function createMenuControls(runtime) {
 			)
 				return;
 			runtime.leaveFlashpoint();
+			restoreBriefing?.();
+			restoreBriefing = null;
 			const selector = document.getElementById("menu-scenario-selector");
 			selector.style.opacity = "1";
 			selector.style.transform = "none";

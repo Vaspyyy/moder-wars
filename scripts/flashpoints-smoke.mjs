@@ -7,6 +7,7 @@ import {
 	findFlashpoint,
 	resolveFlashpointSides,
 } from "../src/bookmarks.js";
+import { captureBriefing } from "../src/menu-controls.js";
 import { observerForces } from "../src/observer.js";
 import { decodeScenarioBinary } from "../src/scenario-codec.js";
 
@@ -100,6 +101,33 @@ assert.deepEqual(
 	["ZZ"],
 	"unknown codes are reported, not fatal",
 );
+
+// Discarding a draft restores both the live rule and the visible checkbox.
+const peace = { type: "checkbox", checked: false };
+let camera = [[20, 0], 3];
+const runtime = {
+	map: {
+		getCenter: () => camera[0],
+		getZoom: () => camera[1],
+		setView: (...view) => {
+			camera = view;
+		},
+	},
+	setupPanel: {
+		querySelectorAll: (selector) =>
+			selector.includes("#no-peace-checkbox") ? [peace] : [],
+	},
+	peaceTreatiesDisabled: false,
+	randomWarMode: false,
+	updateRandomWarButton() {},
+};
+const discard = captureBriefing(runtime);
+peace.checked = runtime.peaceTreatiesDisabled = true;
+camera = [[50, 30], 6];
+discard();
+assert.equal(peace.checked, false);
+assert.equal(runtime.peaceTreatiesDisabled, false);
+assert.deepEqual(camera, [[20, 0], 3]);
 
 console.log(
 	`Flashpoints: ${FLASHPOINTS.length} bookmarks resolve on the 2026 map with art, theme, menu card and offline cache`,

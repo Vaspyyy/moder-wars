@@ -22,6 +22,8 @@
 	--control: max(15px, 29 * var(--u));
 	--gutter: calc(52 * var(--u));
 	--bar: max(64px, 110 * var(--u));
+	--setup-width: max(370px, 700 * var(--u));
+	--setup-right: calc(60 * var(--u));
 }
 body.use-system-font {
 	--cond: system-ui;
@@ -382,9 +384,9 @@ body.use-system-font {
 }
 #setup-panel {
 	left: auto;
-	right: calc(60 * var(--u));
+	right: var(--setup-right);
 	bottom: var(--gutter);
-	width: max(370px, 700 * var(--u));
+	width: var(--setup-width);
 	height: calc(100vh - var(--bar) - 2 * var(--gutter));
 	max-height: none;
 	gap: 0;
@@ -987,6 +989,9 @@ body.use-system-font {
 	right: var(--gutter);
 	bottom: var(--gutter);
 	width: max(355px, 760 * var(--u));
+}
+#setup-panel:has(#close-setup-drawer-btn:not([hidden])) ~ .newspaper-stack {
+	right: calc(var(--setup-right) + var(--setup-width) + var(--gutter));
 }
 .news-card:not(.expanded) {
 	display: grid;
