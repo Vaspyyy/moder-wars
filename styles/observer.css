@@ -995,10 +995,21 @@ body.use-system-font {
 }
 @media (max-width: 1340px) {
 	#setup-panel:has(#close-setup-drawer-btn:not([hidden])) ~ .newspaper-stack {
-		bottom: calc(var(--gutter) + 60px);
-	}
-	#map-mode-dock:has(#map-layers[open]) {
-		z-index: 39;
+		--dock-clearance: 60px;
+		bottom: calc(var(--gutter) + var(--dock-clearance));
+		&:has(~ #map-mode-dock #map-layers[open]) {
+			--dock-clearance: 180px;
+		}
+		.news-card.expanded {
+			max-height: calc(
+				100vh -
+				var(--bar) -
+				var(--gutter) -
+				var(--dock-clearance) -
+				10px
+			);
+			overflow-y: auto;
+		}
 	}
 }
 .news-card:not(.expanded) {
