@@ -123,7 +123,12 @@ export function createConflictSetup(runtime) {
 				return sum + (est || 0);
 			}, 0);
 
-			const sideHeader = document.createElement("div");
+			const sideHeader = document.createElement("button");
+			sideHeader.type = "button";
+			sideHeader.setAttribute(
+				"aria-pressed",
+				String(runtime.activeSideIndex === sideIdx),
+			);
 			sideHeader.className = `side-header ${runtime.activeSideIndex === sideIdx ? "active" : ""}`;
 			sideHeader.dataset.side = sideIdx;
 
@@ -133,11 +138,11 @@ export function createConflictSetup(runtime) {
 				sideHeader.replaceChildren(
 					el("div", {
 						className: "side-header-label",
-						text: `SIDE ${sideLabel}`,
+						text: runtime.getSideDisplayDescriptor(sideIdx, sideList).shortName,
 					}),
 					el("div", {
 						className: "side-header-troops",
-						text: `~ ${runtime.influenceLayer.formatSoldiers(sideTotalTroops)} troops`,
+						text: `${runtime.influenceLayer.formatSoldiers(sideTotalTroops)} troops`,
 					}),
 				);
 			} else {
@@ -148,14 +153,6 @@ export function createConflictSetup(runtime) {
 				runtime.DEFAULT_SIDE_COLORS[sideIdx % runtime.MAX_SIDES];
 			const solidSideColor = sideColor.replace(runtime.rgbaRe, "1)");
 			sideHeader.style.color = "#f3efe2";
-			sideHeader.style.backgroundColor = sideColor.replace(
-				runtime.rgbaRe,
-				runtime.activeSideIndex === sideIdx ? "0.24)" : "0.12)",
-			);
-			sideHeader.style.borderColor = sideColor.replace(
-				runtime.rgbaRe,
-				runtime.activeSideIndex === sideIdx ? "0.95)" : "0.45)",
-			);
 			sideHeader.style.borderLeft = `4px solid ${solidSideColor}`;
 
 			sideHeader.onclick = () => {

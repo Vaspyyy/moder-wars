@@ -537,35 +537,11 @@ input[type="file"] {
 	position: fixed;
 	inset: 0;
 	z-index: 100;
-	display: flex;
-	align-items: center;
-	justify-content: flex-start;
-	padding: 36px clamp(24px, 5vw, 76px);
-	background-color: #090c10;
-	background-image:
-		linear-gradient(
-			90deg,
-			rgba(7, 9, 13, 0.92) 0%,
-			rgba(7, 9, 13, 0.68) 38%,
-			rgba(7, 9, 13, 0.22) 72%,
-			rgba(7, 9, 13, 0.42) 100%
-		),
-		linear-gradient(
-			180deg,
-			rgba(7, 9, 13, 0.52) 0%,
-			rgba(7, 9, 13, 0.05) 30%,
-			rgba(7, 9, 13, 0.12) 72%,
-			rgba(7, 9, 13, 0.78) 100%
-		),
-		url("../assets/ui/title-bg.webp"), url("../assets/images/title-map.svg");
-	background-position:
-		center center,
-		center center,
-		center right,
-		center center;
-	background-size: cover, cover, cover, cover;
-	background-repeat: no-repeat;
-	overflow: auto;
+	background:
+		linear-gradient(90deg, #090f14e8, #080f1570 35%, transparent 78%),
+		linear-gradient(0deg, #070e15b0, transparent 36%),
+		url("../assets/ui/title-bg.webp") center / cover,
+		url("../assets/images/title-map.svg") center / cover;
 }
 
 .menu-v2-overlay {
@@ -578,36 +554,6 @@ input[type="file"] {
 		rgba(4, 6, 10, 0.56) 100%
 	);
 	z-index: 0;
-}
-
-.main-menu-v2 .menu-v2-container {
-	position: relative;
-	z-index: 2;
-	width: 430px;
-	max-width: min(92vw, 940px);
-	padding: 32px 30px 28px;
-	background-image: var(--pdx-metal-bg);
-	background-size:
-		auto,
-		256px 256px;
-	border: 1px solid var(--pdx-brass);
-	border-radius: 3px;
-	box-shadow:
-		inset 0 0 0 1px rgba(245, 223, 159, 0.16),
-		inset 0 1px 0 rgba(245, 223, 159, 0.36),
-		inset 0 -2px 0 rgba(0, 0, 0, 0.9),
-		0 0 0 2px #07090d,
-		0 0 0 3px rgba(125, 100, 55, 0.55),
-		0 28px 80px rgba(0, 0, 0, 0.88);
-	display: flex;
-	flex-direction: column;
-	gap: 22px;
-	transition: width 0.28s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-/* Smoothly widen into Paradox Theater Bookmark showcase when PLAY is clicked */
-.main-menu-v2 .menu-v2-container:has(#menu-scenario-selector[style*="flex"]) {
-	width: min(920px, 92vw);
 }
 
 .menu-v2-header {
@@ -703,84 +649,6 @@ input[type="file"] {
 	gap: 14px;
 }
 
-.nav-links-fade {
-	display: flex;
-	flex-direction: column;
-	gap: 12px;
-}
-
-.menu-v2-link {
-	position: relative;
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	width: 100%;
-	min-height: 52px;
-	padding: 0 22px;
-	border: 1px solid var(--pdx-brass-mid);
-	border-radius: 2px;
-	background: linear-gradient(
-		180deg,
-		rgba(44, 52, 64, 0.92) 0%,
-		rgba(24, 29, 37, 0.96) 52%,
-		rgba(16, 20, 26, 0.98) 100%
-	);
-	color: var(--pdx-ink);
-	font-family: var(--pdx-font-display);
-	font-size: 16px;
-	font-weight: 800;
-	letter-spacing: 0.16em;
-	text-transform: uppercase;
-	text-shadow: 0 2px 4px rgba(0, 0, 0, 0.9);
-	cursor: pointer;
-	box-shadow:
-		inset 0 1px 0 rgba(245, 223, 159, 0.24),
-		inset 0 -1px 0 rgba(0, 0, 0, 0.8),
-		0 4px 14px rgba(0, 0, 0, 0.6);
-	transition:
-		border-color 0.16s ease,
-		filter 0.16s ease,
-		transform 0.1s ease;
-}
-
-.menu-v2-link svg {
-	width: 18px;
-	height: 18px;
-	color: var(--pdx-brass-bright);
-}
-
-.menu-v2-link:hover {
-	border-color: var(--pdx-brass-bright);
-	color: var(--pdx-gold-gleam);
-	filter: brightness(1.14);
-}
-
-.menu-v2-link:active {
-	transform: translateY(1px);
-}
-
-.menu-v2-link.primary {
-	min-height: 58px;
-	border-color: var(--pdx-brass-bright);
-	background: linear-gradient(180deg, #992f35 0%, #6e1d22 48%, #471115 100%);
-	color: var(--pdx-gold-gleam);
-	box-shadow:
-		inset 0 1px 0 rgba(255, 232, 175, 0.48),
-		inset 0 -1px 0 rgba(0, 0, 0, 0.82),
-		0 0 0 1px rgba(10, 6, 6, 0.9),
-		0 8px 22px rgba(0, 0, 0, 0.72);
-}
-
-.menu-v2-link.primary svg {
-	color: var(--pdx-gold-gleam);
-}
-
-.menu-v2-link.primary:hover {
-	border-color: var(--pdx-gold-gleam);
-	filter: brightness(1.16);
-}
-
-/* Scenario Bookmark Selector */
 .scenario-selection-container {
 	display: flex;
 	flex-direction: column;
@@ -1009,42 +877,6 @@ input[type="file"] {
 .pdx-attribution-block .scroller-card-desc {
 	font-size: 11px;
 	color: var(--pdx-ink-muted);
-}
-
-.pdx-scenario-footer {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 16px;
-	padding-top: 6px;
-}
-
-.title-screen-scenario-hint {
-	margin: 0;
-	font-family: var(--pdx-font-display);
-	font-style: italic;
-	font-size: 13px;
-	color: var(--pdx-ink-muted);
-}
-
-.pdx-scenario-footer .start-btn {
-	width: auto;
-	min-width: 220px;
-	padding: 10px 26px;
-}
-
-.title-screen-footer {
-	position: fixed;
-	right: 20px;
-	bottom: 14px;
-	z-index: 3;
-	padding: 3px 10px;
-	border: 1px solid rgba(183, 149, 85, 0.4);
-	background: rgba(9, 12, 16, 0.82);
-	font-family: var(--pdx-font-mono);
-	font-size: 11px;
-	letter-spacing: 0.1em;
-	color: var(--pdx-brass-bright);
 }
 
 /* ============================================================================

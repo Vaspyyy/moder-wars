@@ -30,18 +30,18 @@ The scenario menu exposes two scenarios:
 
 ## What You Can Do
 
-- **PLAY** opens the scenario picker and starts the conflict setup. The Basic panel covers AI posture and war rules, with + Side and FFA above the side cards. Optional manpower totals, date, and capture rules remain under Advanced. The simulation uses ground formations, naval planning, and optional missiles.
+- **Play** opens Flashpoints. Switch to **Custom scenarios** to start a world without a preset war. **Review forces** opens the selected flashpoint beside the map. Select a side and click countries to change the lineup. AI posture stays visible and **Advanced Setup** holds rules, manpower and date settings.
 - **War Overview** shows manpower, casualties, and the percentage of original territory retained for each side and its countries. Country manpower shows deployed personnel; side manpower includes pooled reserves. Country rows are indented beneath their side totals.
-- **World tension** (the brass globe beside the date) rises with conquests, fallen capitals and big encirclements. Past 40% a neutral great power sends lend-lease to the losing side, past 55% the aggressor's neighbours sign defensive pacts, and past 72% one of them may declare war and join in. **Settings → Gameplay → Disable World Reactions** turns the reactions off.
+- **World tension** (in the top bar) rises with conquests, fallen capitals and big encirclements. Past 40% a neutral great power sends lend-lease to the losing side, past 55% the aggressor's neighbours sign defensive pacts, and past 72% one of them may declare war and join in. **Settings → Gameplay → Disable World Reactions** turns the reactions off.
 - **Front-page news:** fallen capitals, capitulations, interventions and peace treaties appear as painted front pages; smaller events arrive as telegraph wires. **Pause on Major Headlines** pauses the war on each front page.
 - **Peace conferences** end wars with annexations of small nations, puppet states, capped border cessions, recovered lands, liberated buffer states and demilitarized zones (pale hatching on the map) instead of one winner taking everything. A DMZ ends when its parties fight again.
 - **Replay war:** every war is recorded. After it ends, **Replay war** (top bar) plays it back on the map with speed controls, a scrubber, a ticking calendar, territory and casualty graphs, and **Export video** (WebM).
 - **Campaign Chronicle** (*Command → Chronicle*) keeps every finished war of the scenario with its treaty, losses, headlines and biggest encirclement, plus a chart of the great powers' share of the world's land.
-- **Flashpoints:** four ready-made wars in the scenario picker (Eastern Front 2026, Indo-Pacific 2026, Korean Peninsula 2026, Bloc War 2026). Pick one, then press **Start War**.
+- **Flashpoints** include Eastern Front, Indo-Pacific, Korean Peninsula and Bloc War. After **Start War**, the Following panel tracks the selected conflict. Use **View front** to center the map or **World Affairs** to follow another war, inspect crises and change peace settings.
 - **EDITOR** redraws borders, creates countries, manages cities, and saves or loads scenarios.
 - **SETTINGS** groups preferences into Gameplay, Display, Audio, Interface, and Advanced. Benchmark and performance tuning live under Advanced.
-- Country cards keep identity and manpower visible, with buffs, allies, role, and doctrine under **Configure**.
-- The live toolbar has a five-bar speed selector: click 1×, 2×, 3×, 5× or 10× directly. Filled bars show the selected level; pausing retains your chosen speed. Restart, sandbox, sound, help, fullscreen, and navigation actions live under **Menu**.
+- Expand a country with its chevron to see its troop estimate and configure buffs, allies, role and doctrine.
+- The toolbar offers 1×, 2×, 3×, 5× and 10× playback. Pausing retains the selected speed. **Command** includes restart, sandbox, sound, help, fullscreen and navigation. **Layers** groups flag, alliance, weather and day/night controls.
 - **God Mode** and editor tools can stage custom wars, alter borders, and test scenarios.
 - Major rivers and mountain ranges act as defensive lines: formations holding them on friendly ground take less damage, and crossing a river into enemy land is slow. A country whose capital falls suffers a short morale shock on top of the lasting penalty.
 - Outnumbered fronts fall back to the nearest river or mountain line behind them, and so does every front for a few seconds after a capital falls. Attackers route around enemy-held rivers and prefer pincers over frontal attacks into dug-in lines.
